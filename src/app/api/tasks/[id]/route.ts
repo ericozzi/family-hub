@@ -98,3 +98,22 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   if (!result.rows[0]) return NextResponse.json({ error: "Task not found" }, { status: 404 });
   return NextResponse.json({ task: result.rows[0] });
 }
+
+export async function DELETE(request: Request, context: { params: Promise<{ id: string }> }) {
+  const session = await getSession();
+  if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const { id } = await context.params;
+  const result = await db.query(
+    `DELETE FROM task_templates t
+      WHERE t.workspace_id = $1
+        AND t.id = (
+          SELECT i.template_id
+            FROM task_instances i
+           WHERE i.id = $2
+        )
+      RETURNING t.id`,
+    [WORKSPACE_ID, id]
+  );
+  if (!result.rows[0]) return NextResponse.json({ error: "Task not found" }, { status: 404 });
+  return NextResponse.json({ ok: true });
+}

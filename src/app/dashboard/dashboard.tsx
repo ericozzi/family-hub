@@ -88,6 +88,8 @@ export default function Dashboard() {
   const [people, setPeople] = useState<Person[]>([]);
   const [calendars, setCalendars] = useState<CalendarSource[]>([]);
   const [showCalendars, setShowCalendars] = useState(false);
+  const [showTaskForm, setShowTaskForm] = useState(false);
+  const [activeTaskTab, setActiveTaskTab] = useState("unassigned");
   const [message, setMessage] = useState("");
 
   const range = rangeFor(date, view);
@@ -139,6 +141,7 @@ export default function Dashboard() {
     setTaskAssignees("");
     setTaskReward("");
     setTaskRequiredPeople("1");
+    setShowTaskForm(false);
     setMessage("Task added.");
     await loadTasks();
   }
@@ -176,6 +179,17 @@ export default function Dashboard() {
       body: JSON.stringify({ status })
     });
     if (response.ok) await loadTasks();
+  }
+
+  async function deleteTask(task: TaskItem) {
+    if (!window.confirm(`Delete "${task.title}"? This removes the task and its future occurrences.`)) return;
+    const response = await fetch(`/api/tasks/${task.id}`, { method: "DELETE" });
+    if (!response.ok) {
+      setMessage((await response.json()).error ?? "Unable to delete task.");
+      return;
+    }
+    setMessage("Task deleted.");
+    await loadTasks();
   }
 
   async function toggleCalendar(calendar: CalendarSource) {
@@ -227,6 +241,49 @@ export default function Dashboard() {
     </article>;
   }
 
+  const taskTabs = useMemo(() => [
+    {
+      id: "unassigned",
+      label: "Unassigned",
+      tasks: tasks.filter((task) => task.assignees.length === 0)
+    },
+    ...people
+      .filter((person) => tasks.some((task) => task.assignees.some((assignee) => assignee.id === person.id)))
+      .map((person) => ({
+        id: person.id,
+        label: person.name,
+        tasks: tasks.filter((task) => task.assignees.some((assignee) => assignee.id === person.id))
+      }))
+  ], [people, tasks]);
+  const activeTab = taskTabs.find((tab) => tab.id === activeTaskTab) ?? taskTabs[0];
+  const activeTasks = activeTab?.tasks ?? [];
+
+  useEffect(() => {
+    if (!taskTabs.some((tab) => tab.id === activeTaskTab)) {
+      setActiveTaskTab(taskTabs[0]?.id ?? "unassigned");
+    }
+  }, [tasks, people, activeTaskTab, taskTabs]);
+
+  function renderTask(task: TaskItem) {
+    return <article className={`task-item ${task.status}`} key={task.id}>
+      <button className="task-check secondary" aria-label={`Complete ${task.title}`} onClick={() => void updateTask(task, task.status === "completed" ? "pending" : "completed")}>{task.status === "completed" ? "✓" : "○"}</button>
+      <div>
+        <strong>{task.title}</strong>
+        <p className="muted">{task.assignees.length ? task.assignees.map((person) => person.name).join(", ") : "No one signed up"}{task.description ? ` · ${task.description}` : ""}</p>
+        <p className="muted">{task.assignees.length} of {task.requiredPeople} people{task.rewardCents !== null ? ` · $${(task.rewardCents / 100).toFixed(2)} reward` : ""}</p>
+        {people.length > 0 && <div className="task-signup">
+          {task.assignees.length < task.requiredPeople && people.map((person) => task.assignees.some((assignee) => assignee.id === person.id) ? null :
+            <button type="button" className="secondary" key={`signup-${person.id}`} onClick={() => void signup(task, person.id)}>Sign up {person.name}</button>)}
+          {task.assignees.filter((person) => person.isSignup).map((person) => <button type="button" className="secondary" key={`withdraw-${person.id}`} onClick={() => void withdraw(task, person.id)}>Leave {person.name}</button>)}
+        </div>}
+      </div>
+      <div className="task-actions">
+        {task.status !== "completed" && <button className="task-skip secondary" onClick={() => void updateTask(task, "skipped")}>Skip</button>}
+        <button className="task-delete secondary" onClick={() => void deleteTask(task)}>Delete</button>
+      </div>
+    </article>;
+  }
+
   return (
     <main className="app-shell">
       <header className="topbar">
@@ -269,8 +326,13 @@ export default function Dashboard() {
       </section>}
       {message && <p className="notice">{message}</p>}
       <section className="card task-card">
-        <div className="section-heading"><div><h2>Jobs and chores</h2><p className="muted">Daily, weekly, and rotating assignments for {formattedDate}.</p></div><span className="muted">{tasks.length} tasks</span></div>
-        <form className="task-form" onSubmit={createTask}>
+        <div className="section-heading">
+          <div><h2>Jobs and chores</h2><p className="muted">Daily, weekly, and rotating assignments for {formattedDate}.</p></div>
+          <button type="button" className="secondary create-task-button" onClick={() => setShowTaskForm((current) => !current)}>
+            {showTaskForm ? "Cancel" : "+ Create new"}
+          </button>
+        </div>
+        {showTaskForm && <form className="task-form" onSubmit={createTask}>
           <input aria-label="Task title" placeholder="Add a job or chore" value={taskTitle} onChange={(event) => setTaskTitle(event.target.value)} required />
           <select aria-label="Task schedule" value={taskSchedule} onChange={(event) => setTaskSchedule(event.target.value as "once" | "daily" | "weekly_assignment" | "non_school_weekly")}>
             <option value="once">Once</option>
@@ -282,24 +344,19 @@ export default function Dashboard() {
           <input aria-label="Task reward in dollars" type="number" min="0" step="0.01" placeholder="Reward ($, optional)" value={taskReward} onChange={(event) => setTaskReward(event.target.value)} />
           <input aria-label="Required people" type="number" min="1" step="1" placeholder="People needed" value={taskRequiredPeople} onChange={(event) => setTaskRequiredPeople(event.target.value)} />
           <button>Add task</button>
-        </form>
-        {tasks.length === 0 ? <p className="empty">No jobs assigned for this day.</p> :
-          <div className="task-list">{tasks.map((task) => (
-            <article className={`task-item ${task.status}`} key={task.id}>
-              <button className="task-check secondary" aria-label={`Complete ${task.title}`} onClick={() => void updateTask(task, task.status === "completed" ? "pending" : "completed")}>{task.status === "completed" ? "✓" : "○"}</button>
-              <div>
-                <strong>{task.title}</strong>
-                <p className="muted">{task.assignees.length ? task.assignees.map((person) => person.name).join(", ") : "No one signed up"}{task.description ? ` · ${task.description}` : ""}</p>
-                <p className="muted">{task.assignees.length} of {task.requiredPeople} people{task.rewardCents !== null ? ` · $${(task.rewardCents / 100).toFixed(2)} reward` : ""}</p>
-                {people.length > 0 && <div className="task-signup">
-                  {task.assignees.length < task.requiredPeople && people.map((person) => task.assignees.some((assignee) => assignee.id === person.id) ? null :
-                    <button type="button" className="secondary" key={`signup-${person.id}`} onClick={() => void signup(task, person.id)}>Sign up {person.name}</button>)}
-                  {task.assignees.filter((person) => person.isSignup).map((person) => <button type="button" className="secondary" key={`withdraw-${person.id}`} onClick={() => void withdraw(task, person.id)}>Leave {person.name}</button>)}
-                </div>}
-              </div>
-              {task.status !== "completed" && <button className="task-skip secondary" onClick={() => void updateTask(task, "skipped")}>Skip</button>}
-            </article>
-          ))}</div>}
+        </form>}
+        <div className="task-tabs" role="tablist" aria-label="Tasks by assigned person">
+          {taskTabs.map((tab) => <button
+            type="button"
+            role="tab"
+            aria-selected={tab.id === activeTab?.id}
+            className={tab.id === activeTab?.id ? "task-tab active" : "task-tab"}
+            key={tab.id}
+            onClick={() => setActiveTaskTab(tab.id)}
+          >{tab.label}<span>{tab.tasks.length}</span></button>)}
+        </div>
+        {activeTasks.length === 0 ? <p className="empty">{tasks.length === 0 ? "No jobs assigned for this day." : `No jobs for ${activeTab?.label ?? "this person"}.`}</p> :
+          <div className="task-list" role="tabpanel">{activeTasks.map(renderTask)}</div>}
       </section>
       <section className="card">
         <div className="section-heading"><h2>Family schedule</h2><span className="muted">{events.length} events</span></div>
