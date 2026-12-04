@@ -2,6 +2,8 @@
 
 import { useEffect, useMemo, useState } from "react";
 
+type ViewMode = "day" | "week" | "month" | "agenda";
+
 type EventItem = {
   id: string;
   title: string;
@@ -21,30 +23,159 @@ type CalendarSource = {
   accountEmail: string | null;
 };
 
+type TaskItem = {
+  id: string;
+  dueDate: string;
+  status: "pending" | "completed" | "skipped";
+  title: string;
+  description: string | null;
+  rewardCents: number | null;
+  requiredPeople: number;
+  assignees: { id: string; name: string; isSignup: boolean }[];
+};
+
+type Person = { id: string; name: string };
+
 function localDateKey(date: Date): string {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 }
 
+function dateFromKey(value: string): Date {
+  const [year, month, day] = value.split("-").map(Number);
+  return new Date(year, month - 1, day, 12);
+}
+
+function rangeFor(dateKey: string, view: ViewMode): { from: string; to: string } {
+  const date = dateFromKey(dateKey);
+  const from = new Date(date);
+  const to = new Date(date);
+  if (view === "day") {
+    to.setDate(to.getDate() + 1);
+  } else if (view === "week") {
+    from.setDate(from.getDate() - from.getDay());
+    to.setTime(from.getTime());
+    to.setDate(to.getDate() + 7);
+  } else if (view === "month") {
+    from.setDate(1);
+    to.setMonth(to.getMonth() + 1, 1);
+  } else {
+    to.setDate(to.getDate() + 7);
+  }
+  return { from: localDateKey(from), to: localDateKey(to) };
+}
+
+function daysBetween(from: string, to: string): string[] {
+  const days: string[] = [];
+  const current = dateFromKey(from);
+  const end = dateFromKey(to);
+  while (current < end) {
+    days.push(localDateKey(current));
+    current.setDate(current.getDate() + 1);
+  }
+  return days;
+}
+
 export default function Dashboard() {
   const [date, setDate] = useState(localDateKey(new Date()));
+  const [view, setView] = useState<ViewMode>("day");
   const [events, setEvents] = useState<EventItem[]>([]);
+  const [tasks, setTasks] = useState<TaskItem[]>([]);
+  const [taskTitle, setTaskTitle] = useState("");
+  const [taskSchedule, setTaskSchedule] = useState<"once" | "daily" | "weekly_assignment" | "non_school_weekly">("once");
+  const [taskAssignees, setTaskAssignees] = useState("");
+  const [taskReward, setTaskReward] = useState("");
+  const [taskRequiredPeople, setTaskRequiredPeople] = useState("1");
+  const [people, setPeople] = useState<Person[]>([]);
   const [calendars, setCalendars] = useState<CalendarSource[]>([]);
   const [showCalendars, setShowCalendars] = useState(false);
   const [message, setMessage] = useState("");
 
+  const range = rangeFor(date, view);
+  const visibleDays = daysBetween(range.from, range.to);
   const formattedDate = useMemo(
-    () => new Date(`${date}T12:00:00`).toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" }),
+    () => dateFromKey(date).toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" }),
     [date]
   );
 
   async function loadEvents() {
-    const response = await fetch(`/api/events?date=${date}`, { cache: "no-store" });
+    const response = await fetch(`/api/events?from=${range.from}&to=${range.to}`, { cache: "no-store" });
     if (response.ok) setEvents((await response.json()).events);
   }
 
   async function loadCalendars() {
     const response = await fetch("/api/calendars", { cache: "no-store" });
     if (response.ok) setCalendars((await response.json()).calendars);
+  }
+
+  async function loadTasks() {
+    const response = await fetch(`/api/tasks?from=${range.from}&to=${range.to}`, { cache: "no-store" });
+    if (response.ok) {
+      const result = await response.json();
+      setTasks(result.tasks);
+      setPeople(result.people);
+    }
+  }
+
+  async function createTask(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const response = await fetch("/api/tasks", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        title: taskTitle,
+        scheduleType: taskSchedule,
+        dueDate: date,
+        weekdays: [],
+        assignees: taskAssignees.split(","),
+        rewardCents: taskReward ? Math.round(Number(taskReward) * 100) : null,
+        requiredPeople: Number(taskRequiredPeople)
+      })
+    });
+    if (!response.ok) {
+      setMessage((await response.json()).error ?? "Unable to create task.");
+      return;
+    }
+    setTaskTitle("");
+    setTaskAssignees("");
+    setTaskReward("");
+    setTaskRequiredPeople("1");
+    setMessage("Task added.");
+    await loadTasks();
+  }
+
+  async function signup(task: TaskItem, personId: string) {
+    const response = await fetch(`/api/tasks/${task.id}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ signupPersonId: personId })
+    });
+    if (!response.ok) {
+      setMessage((await response.json()).error ?? "Unable to sign up for this job.");
+      return;
+    }
+    await loadTasks();
+  }
+
+  async function withdraw(task: TaskItem, personId: string) {
+    const response = await fetch(`/api/tasks/${task.id}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ withdrawPersonId: personId })
+    });
+    if (!response.ok) {
+      setMessage((await response.json()).error ?? "Unable to leave this job.");
+      return;
+    }
+    await loadTasks();
+  }
+
+  async function updateTask(task: TaskItem, status: TaskItem["status"]) {
+    const response = await fetch(`/api/tasks/${task.id}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ status })
+    });
+    if (response.ok) await loadTasks();
   }
 
   async function toggleCalendar(calendar: CalendarSource) {
@@ -72,13 +203,34 @@ export default function Dashboard() {
   }
 
   useEffect(() => {
-    void Promise.all([loadEvents(), loadCalendars()]);
-  }, [date]);
+    void Promise.all([loadEvents(), loadCalendars(), loadTasks()]);
+  }, [date, view]);
+
+  function moveDate(amount: number) {
+    const next = dateFromKey(date);
+    if (view === "day") next.setDate(next.getDate() + amount);
+    if (view === "agenda" || view === "week") next.setDate(next.getDate() + amount * 7);
+    if (view === "month") next.setMonth(next.getMonth() + amount);
+    setDate(localDateKey(next));
+  }
+
+  const groupedEvents = new Map<string, EventItem[]>();
+  for (const event of events) {
+    const key = localDateKey(new Date(event.startsAt));
+    groupedEvents.set(key, [...(groupedEvents.get(key) ?? []), event]);
+  }
+
+  function renderEvent(event: EventItem) {
+    return <article className="event" key={event.id} style={{ borderLeftColor: event.color ?? "#2563eb" }}>
+      <div className="event-time">{event.allDay ? "All day" : `${new Date(event.startsAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })} - ${new Date(event.endsAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`}</div>
+      <div><h3>{event.title}</h3><p className="muted">{event.calendarName}{event.location ? ` · ${event.location}` : ""}</p></div>
+    </article>;
+  }
 
   return (
     <main className="app-shell">
       <header className="topbar">
-        <div><p className="eyebrow">Family Hub</p><h1>Today</h1></div>
+        <div><p className="eyebrow">Family Hub</p><h1>Calendar</h1></div>
         <div className="actions">
           <a className="button secondary" href="/api/google/connect">Connect Google Calendar</a>
           <button className="secondary" onClick={syncGoogle}>Sync now</button>
@@ -90,8 +242,16 @@ export default function Dashboard() {
       </header>
       <section className="toolbar">
         <button className="secondary" onClick={() => setDate(localDateKey(new Date()))}>Today</button>
+        <button className="secondary" aria-label="Previous period" onClick={() => moveDate(-1)}>‹</button>
+        <button className="secondary" aria-label="Next period" onClick={() => moveDate(1)}>›</button>
         <input aria-label="Select date" type="date" value={date} onChange={(event) => setDate(event.target.value)} />
-        <strong>{formattedDate}</strong>
+        <select aria-label="Calendar view" value={view} onChange={(event) => setView(event.target.value as ViewMode)}>
+          <option value="day">Day</option>
+          <option value="week">Week</option>
+          <option value="month">Month</option>
+          <option value="agenda">Agenda</option>
+        </select>
+        <strong>{view === "day" ? formattedDate : `${range.from} to ${range.to}`}</strong>
       </section>
       {showCalendars && <section className="card calendar-settings">
         <div className="section-heading">
@@ -108,17 +268,54 @@ export default function Dashboard() {
           ))}</div>}
       </section>}
       {message && <p className="notice">{message}</p>}
-      <section className="card">
-        <div className="section-heading"><h2>Family schedule</h2><span className="muted">{events.length} events</span></div>
-        {events.length === 0 ? <p className="empty">No events imported for this day. Connect Google Calendar or add a calendar connection.</p> :
-          <div className="event-list">{events.map((event) => (
-            <article className="event" key={event.id} style={{ borderLeftColor: event.color ?? "#2563eb" }}>
-              <div className="event-time">{event.allDay ? "All day" : `${new Date(event.startsAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })} - ${new Date(event.endsAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`}</div>
-              <div><h3>{event.title}</h3><p className="muted">{event.calendarName}{event.location ? ` · ${event.location}` : ""}</p></div>
+      <section className="card task-card">
+        <div className="section-heading"><div><h2>Jobs and chores</h2><p className="muted">Daily, weekly, and rotating assignments for {formattedDate}.</p></div><span className="muted">{tasks.length} tasks</span></div>
+        <form className="task-form" onSubmit={createTask}>
+          <input aria-label="Task title" placeholder="Add a job or chore" value={taskTitle} onChange={(event) => setTaskTitle(event.target.value)} required />
+          <select aria-label="Task schedule" value={taskSchedule} onChange={(event) => setTaskSchedule(event.target.value as "once" | "daily" | "weekly_assignment" | "non_school_weekly")}>
+            <option value="once">Once</option>
+            <option value="daily">Daily, rotate assignee</option>
+            <option value="weekly_assignment">All week, same assignee</option>
+            <option value="non_school_weekly">Non-school days, same assignee</option>
+          </select>
+          <input aria-label="Task assignees" placeholder="Assignees, separated by commas" value={taskAssignees} onChange={(event) => setTaskAssignees(event.target.value)} />
+          <input aria-label="Task reward in dollars" type="number" min="0" step="0.01" placeholder="Reward ($, optional)" value={taskReward} onChange={(event) => setTaskReward(event.target.value)} />
+          <input aria-label="Required people" type="number" min="1" step="1" placeholder="People needed" value={taskRequiredPeople} onChange={(event) => setTaskRequiredPeople(event.target.value)} />
+          <button>Add task</button>
+        </form>
+        {tasks.length === 0 ? <p className="empty">No jobs assigned for this day.</p> :
+          <div className="task-list">{tasks.map((task) => (
+            <article className={`task-item ${task.status}`} key={task.id}>
+              <button className="task-check secondary" aria-label={`Complete ${task.title}`} onClick={() => void updateTask(task, task.status === "completed" ? "pending" : "completed")}>{task.status === "completed" ? "✓" : "○"}</button>
+              <div>
+                <strong>{task.title}</strong>
+                <p className="muted">{task.assignees.length ? task.assignees.map((person) => person.name).join(", ") : "No one signed up"}{task.description ? ` · ${task.description}` : ""}</p>
+                <p className="muted">{task.assignees.length} of {task.requiredPeople} people{task.rewardCents !== null ? ` · $${(task.rewardCents / 100).toFixed(2)} reward` : ""}</p>
+                {people.length > 0 && <div className="task-signup">
+                  {task.assignees.length < task.requiredPeople && people.map((person) => task.assignees.some((assignee) => assignee.id === person.id) ? null :
+                    <button type="button" className="secondary" key={`signup-${person.id}`} onClick={() => void signup(task, person.id)}>Sign up {person.name}</button>)}
+                  {task.assignees.filter((person) => person.isSignup).map((person) => <button type="button" className="secondary" key={`withdraw-${person.id}`} onClick={() => void withdraw(task, person.id)}>Leave {person.name}</button>)}
+                </div>}
+              </div>
+              {task.status !== "completed" && <button className="task-skip secondary" onClick={() => void updateTask(task, "skipped")}>Skip</button>}
             </article>
           ))}</div>}
       </section>
-      <p className="footer-note">Phase 1-2 foundation: calendar aggregation is read-only and requires Google OAuth configuration.</p>
+      <section className="card">
+        <div className="section-heading"><h2>Family schedule</h2><span className="muted">{events.length} events</span></div>
+        {events.length === 0 ? <p className="empty">No events in this view. Connect Google Calendar or enable a calendar.</p> :
+          view === "month" ? <div className="month-grid">{visibleDays.map((day) => (
+            <div className="month-day" key={day}><strong>{dateFromKey(day).toLocaleDateString(undefined, { weekday: "short", day: "numeric" })}</strong>
+              {(groupedEvents.get(day) ?? []).map((event) => <div className="month-event" key={event.id} style={{ borderLeftColor: event.color ?? "#2563eb" }}>{event.title}</div>)}
+            </div>
+          ))}</div> :
+          view === "day" ? <div className="event-list">{events.map(renderEvent)}</div> :
+          <div className="agenda-list">{visibleDays.map((day) => <section key={day}>
+            <h3>{dateFromKey(day).toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" })}</h3>
+            <div className="event-list">{(groupedEvents.get(day) ?? []).map(renderEvent)}</div>
+          </section>)}</div>}
+      </section>
+      <p className="footer-note">Google Calendar aggregation is read-only. Calendar visibility is saved for this workspace.</p>
     </main>
   );
 }

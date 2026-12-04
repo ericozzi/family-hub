@@ -13,6 +13,16 @@ CREATE TABLE IF NOT EXISTS people (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+CREATE TABLE IF NOT EXISTS users (
+  id UUID PRIMARY KEY,
+  google_subject TEXT NOT NULL UNIQUE,
+  email TEXT NOT NULL UNIQUE,
+  display_name TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('admin', 'user')),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  last_login_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 CREATE TABLE IF NOT EXISTS calendar_connections (
   id UUID PRIMARY KEY,
   workspace_id UUID NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
@@ -48,6 +58,40 @@ CREATE TABLE IF NOT EXISTS calendar_events (
   status TEXT NOT NULL DEFAULT 'confirmed',
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   UNIQUE (source_id, provider_event_id)
+);
+
+CREATE TABLE IF NOT EXISTS task_templates (
+  id UUID PRIMARY KEY,
+  workspace_id UUID NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+  title TEXT NOT NULL,
+  description TEXT,
+  schedule_type TEXT NOT NULL CHECK (schedule_type IN ('once', 'daily', 'weekly', 'weekly_assignment', 'non_school_weekly')),
+  due_date DATE,
+  weekdays INTEGER[] NOT NULL DEFAULT '{}',
+  assigned_person_ids UUID[] NOT NULL DEFAULT '{}',
+  reward_cents INTEGER CHECK (reward_cents IS NULL OR reward_cents >= 0),
+  required_people INTEGER NOT NULL DEFAULT 1 CHECK (required_people > 0),
+  active BOOLEAN NOT NULL DEFAULT true,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS task_instances (
+  id UUID PRIMARY KEY,
+  template_id UUID NOT NULL REFERENCES task_templates(id) ON DELETE CASCADE,
+  due_date DATE NOT NULL,
+  assigned_person_id UUID REFERENCES people(id) ON DELETE SET NULL,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'completed', 'skipped')),
+  completed_at TIMESTAMPTZ,
+  completed_by TEXT,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (template_id, due_date)
+);
+
+CREATE TABLE IF NOT EXISTS task_instance_assignees (
+  task_instance_id UUID NOT NULL REFERENCES task_instances(id) ON DELETE CASCADE,
+  person_id UUID NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+  signed_up_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (task_instance_id, person_id)
 );
 
 INSERT INTO workspaces (id, name, timezone)

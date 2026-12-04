@@ -12,7 +12,9 @@ This implementation covers the first two plan phases:
 
 ```bash
 cp .env.example .env
-# Edit .env and replace SESSION_SECRET and ADMIN_PASSWORD.
+# Edit .env and replace SESSION_SECRET. Set ADMIN_EMAIL to the cozzi.us
+# account that should receive the administrator role. Set ALLOWED_DOMAIN to
+# the Google email domain permitted to sign in.
 docker compose up -d --build
 ```
 
@@ -40,12 +42,13 @@ docker compose --profile cloudflare up -d
 
 The `cloudflared` container shares the Compose network with the application, so
 the Cloudflare origin can use the `app` service name. Set `APP_URL`,
-`COOKIE_SECURE=true`, and `GOOGLE_REDIRECT_URI` to the HTTPS hostname before
-using Google OAuth. Keep the token secret.
+`COOKIE_SECURE=true`, `GOOGLE_AUTH_REDIRECT_URI`, and `GOOGLE_REDIRECT_URI`
+to the HTTPS hostname before using Google OAuth. Keep the token secret.
 
-The default database schema creates a workspace named `Family Hub` and an
-`Everyone` person. Additional people, groups, tasks, lists, and widgets are
-planned for later phases.
+The default database schema creates a workspace named `Family Hub`, an
+`Everyone` person, and the user account tables. Users sign in with Google;
+only verified accounts from `ALLOWED_DOMAIN` are allowed. `ADMIN_EMAIL`
+identifies the administrator; other allowed accounts are normal users.
 
 ## Google Calendar setup
 
@@ -61,8 +64,12 @@ Set these values in `.env`:
 ```text
 GOOGLE_CLIENT_ID=...
 GOOGLE_CLIENT_SECRET=...
+GOOGLE_AUTH_REDIRECT_URI=https://your-private-hostname/api/auth/google/callback
 GOOGLE_REDIRECT_URI=https://your-private-hostname/api/google/callback
 ```
+
+Register both redirect URIs in the Google Cloud OAuth client. For an existing
+database, apply `db/005-google-users.sql` before signing in.
 
 Sign in, choose **Connect Google Calendar**, authorize read-only calendar
 access, then choose **Sync now**. Events are imported into PostgreSQL and
