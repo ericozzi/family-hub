@@ -1,0 +1,90 @@
+# Family Hub
+
+Family Hub is a mobile-first, self-hosted household calendar foundation.
+This implementation covers the first two plan phases:
+
+- Phase 1: Docker/Portainer foundation, PostgreSQL schema, health checks,
+  authentication, and Tailscale-ready private deployment.
+- Phase 2: Read-only Google Calendar connections, local event synchronization,
+  daily calendar views, date selection, and calendar filtering groundwork.
+
+## Run with Docker Compose
+
+```bash
+cp .env.example .env
+# Edit .env and replace SESSION_SECRET and ADMIN_PASSWORD.
+docker compose up -d --build
+```
+
+Open `http://localhost:3000`. For private access, publish the service through
+your Tailscale network or place it behind a Tailscale HTTPS hostname.
+
+For local HTTP access, keep `COOKIE_SECURE=false`. Set `COOKIE_SECURE=true`
+when the application is accessed through HTTPS.
+
+### Cloudflare Tunnel
+
+Create a named tunnel in Cloudflare, configure its public hostname (for
+example, `familyhub.cozzi.cc`) to route to:
+
+```text
+http://app:3000
+```
+
+Copy the tunnel token into `CLOUDFLARE_TUNNEL_TOKEN` in `.env`, then start the
+optional tunnel profile:
+
+```bash
+docker compose --profile cloudflare up -d
+```
+
+The `cloudflared` container shares the Compose network with the application, so
+the Cloudflare origin can use the `app` service name. Set `APP_URL`,
+`COOKIE_SECURE=true`, and `GOOGLE_REDIRECT_URI` to the HTTPS hostname before
+using Google OAuth. Keep the token secret.
+
+The default database schema creates a workspace named `Family Hub` and an
+`Everyone` person. Additional people, groups, tasks, lists, and widgets are
+planned for later phases.
+
+## Google Calendar setup
+
+Create a Google OAuth web application and set the authorized redirect URI to
+the exact value of `GOOGLE_REDIRECT_URI`, for example:
+
+```text
+http://localhost:3000/api/google/callback
+```
+
+Set these values in `.env`:
+
+```text
+GOOGLE_CLIENT_ID=...
+GOOGLE_CLIENT_SECRET=...
+GOOGLE_REDIRECT_URI=https://your-private-hostname/api/google/callback
+```
+
+Sign in, choose **Connect Google Calendar**, authorize read-only calendar
+access, then choose **Sync now**. Events are imported into PostgreSQL and
+displayed in the selected day's schedule.
+
+The current synchronization is intentionally a first implementation: it
+imports a rolling date window and supports read-only display. Incremental sync
+tokens, webhook renewal, source-calendar assignment, and two-way editing
+belong to later reliability work.
+
+## Portainer
+
+Create a new Portainer Stack from this directory, provide the `.env` values in
+the stack environment configuration, and deploy `compose.yaml`. Keep the
+PostgreSQL volume backed up. Do not expose Portainer, PostgreSQL, or Redis
+directly to the public internet.
+
+## Development
+
+The application uses Next.js, TypeScript, PostgreSQL, and `googleapis`.
+Node.js is not required on the host when using the Docker build:
+
+```bash
+docker build -t family-hub .
+```
