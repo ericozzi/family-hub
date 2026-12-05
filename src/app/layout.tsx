@@ -2,8 +2,8 @@ import "./styles.css";
 import type { Metadata } from "next";
 
 export const metadata: Metadata = {
-  title: "Family Hub",
-  description: "A private family calendar and household dashboard"
+  title: "Household Hub",
+  description: "A private shared calendar and household dashboard"
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {

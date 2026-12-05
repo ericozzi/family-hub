@@ -7,7 +7,7 @@ import { db } from "@/lib/db";
 import { GOOGLE_STATE_COOKIE } from "@/lib/google-auth";
 
 function isAllowedEmail(email: string): boolean {
-  const allowedDomain = (process.env.ALLOWED_DOMAIN ?? "cozzi.us").trim().toLowerCase();
+  const allowedDomain = (process.env.ALLOWED_DOMAIN ?? "example.com").trim().toLowerCase();
   const at = email.lastIndexOf("@");
   return at > 0 && allowedDomain.length > 0 && email.slice(at + 1).toLowerCase() === allowedDomain;
 }
@@ -42,7 +42,7 @@ export async function GET(request: Request) {
   const email = profile.data.email?.trim().toLowerCase();
   if (!email || profile.data.verified_email !== true || !isAllowedEmail(email)) {
     return NextResponse.json({
-      error: `Only verified Google accounts from ${process.env.ALLOWED_DOMAIN ?? "cozzi.us"} may access Family Hub.`
+      error: `Only verified Google accounts from ${process.env.ALLOWED_DOMAIN ?? "example.com"} may access Household Hub.`
     }, { status: 403 });
   }
   if (!profile.data.id) return NextResponse.json({ error: "Google did not return an account identifier" }, { status: 502 });

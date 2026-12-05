@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import MarkdownMiniApp from "./markdown-mini-app";
+import type { UserRole } from "@/lib/auth";
 
 type ViewMode = "day" | "week" | "month" | "agenda";
 
@@ -36,6 +38,17 @@ type TaskItem = {
 };
 
 type Person = { id: string; name: string };
+type Weather = {
+  timezone: string;
+  current: {
+    temperature: number;
+    feelsLike: number;
+    humidity: number;
+    windSpeed: number;
+    description: string;
+  };
+  forecast: { date: string; high: number; low: number; description: string }[];
+};
 type TaskHistory = {
   id: string;
   action: "status_changed" | "reassigned" | "signed_up" | "withdrew";
@@ -87,7 +100,7 @@ function daysBetween(from: string, to: string): string[] {
   return days;
 }
 
-export default function Dashboard() {
+export default function Dashboard({ role }: { role: UserRole }) {
   const [date, setDate] = useState(localDateKey(new Date()));
   const [view, setView] = useState<ViewMode>("day");
   const [events, setEvents] = useState<EventItem[]>([]);
@@ -104,6 +117,8 @@ export default function Dashboard() {
   const [activeTaskTab, setActiveTaskTab] = useState("unassigned");
   const [expandedTask, setExpandedTask] = useState<string | null>(null);
   const [message, setMessage] = useState("");
+  const [weather, setWeather] = useState<Weather | null>(null);
+  const [weatherStatus, setWeatherStatus] = useState("Finding your location...");
 
   const range = rangeFor(date, view);
   const visibleDays = daysBetween(range.from, range.to);
@@ -129,6 +144,35 @@ export default function Dashboard() {
       setTasks(result.tasks);
       setPeople(result.people);
     }
+  }
+
+  async function loadWeather(position: GeolocationPosition) {
+    setWeatherStatus("Loading local weather...");
+    const params = new URLSearchParams({
+      latitude: String(position.coords.latitude),
+      longitude: String(position.coords.longitude)
+    });
+    const response = await fetch(`/api/weather?${params}`, { cache: "no-store" });
+    const result = await response.json();
+    if (!response.ok) {
+      setWeatherStatus(result.error ?? "Unable to load weather.");
+      return;
+    }
+    setWeather(result);
+    setWeatherStatus("");
+  }
+
+  function refreshWeather() {
+    if (!navigator.geolocation) {
+      setWeatherStatus("Location is not supported by this browser.");
+      return;
+    }
+    setWeatherStatus("Finding your location...");
+    navigator.geolocation.getCurrentPosition(
+      (position) => void loadWeather(position),
+      () => setWeatherStatus("Allow location access to see local weather."),
+      { enableHighAccuracy: false, timeout: 10_000, maximumAge: 900_000 }
+    );
   }
 
   async function createTask(event: React.FormEvent<HTMLFormElement>) {
@@ -249,6 +293,10 @@ export default function Dashboard() {
   }, [date, view]);
 
   useEffect(() => {
+    refreshWeather();
+  }, []);
+
+  useEffect(() => {
     const refreshCalendar = () => {
       if (document.visibilityState === "visible") {
         void Promise.all([loadEvents(), loadCalendars()]);
@@ -306,6 +354,33 @@ export default function Dashboard() {
     }
   }, [tasks, people, activeTaskTab, taskTabs]);
 
+  function renderWeather() {
+    return <section className="card weather-card">
+      <div className="section-heading">
+        <div><p className="eyebrow">Local forecast</p></div>
+        <button type="button" className="secondary" onClick={refreshWeather}>Refresh</button>
+      </div>
+      {!weather ? <p className="muted">{weatherStatus}</p> :
+        <>
+          <div className="weather-current">
+            <div className="weather-temperature">{Math.round(weather.current.temperature)}°</div>
+            <div><strong>{weather.current.description}</strong><p className="muted">Feels like {Math.round(weather.current.feelsLike)}° · {weather.timezone}</p></div>
+          </div>
+          <div className="weather-details">
+            <span>Humidity <strong>{weather.current.humidity}%</strong></span>
+            <span>Wind <strong>{Math.round(weather.current.windSpeed)} mph</strong></span>
+          </div>
+          <div className="weather-forecast">
+            {weather.forecast.map((day) => <div key={day.date}>
+              <strong>{dateFromKey(day.date).toLocaleDateString(undefined, { weekday: "short" })}</strong>
+              <span>{day.description}</span>
+              <b>{Math.round(day.high)}° <small>{Math.round(day.low)}°</small></b>
+            </div>)}
+          </div>
+        </>}
+    </section>;
+  }
+
   function renderTask(task: TaskItem) {
     const personName = (personId: string | null) =>
       personId ? people.find((person) => person.id === personId)?.name ?? "Unknown person" : "Unassigned";
@@ -313,6 +388,7 @@ export default function Dashboard() {
       if (entry.action === "status_changed") {
         return `Status changed from ${entry.previousStatus} to ${entry.newStatus}`;
       }
+
       if (entry.action === "reassigned") {
         return `Reassigned from ${personName(entry.previousAssignedPersonId)} to ${personName(entry.newAssignedPersonId)}`;
       }
@@ -363,47 +439,15 @@ export default function Dashboard() {
   return (
     <main className="app-shell">
       <header className="topbar">
-        <div><p className="eyebrow">Family Hub</p><h1>Calendar</h1></div>
-        <div className="actions">
-          <a className="button secondary" href="/api/google/connect">Connect Google Calendar</a>
-          <button className="secondary" onClick={syncGoogle}>Sync now</button>
-          <button className="secondary" onClick={() => setShowCalendars((current) => !current)}>
-            {showCalendars ? "Hide calendars" : "Choose calendars"}
-          </button>
-          <form action="/api/auth/logout" method="post"><button className="secondary">Sign out</button></form>
-        </div>
+        <div><p className="eyebrow">Household Hub</p><h1>Calendar</h1></div>
+        <form action="/api/auth/logout" method="post"><button className="secondary">Sign out</button></form>
       </header>
-      <section className="toolbar">
-        <button className="secondary" onClick={() => setDate(localDateKey(new Date()))}>Today</button>
-        <button className="secondary" aria-label="Previous period" onClick={() => moveDate(-1)}>‹</button>
-        <button className="secondary" aria-label="Next period" onClick={() => moveDate(1)}>›</button>
-        <input aria-label="Select date" type="date" value={date} onChange={(event) => setDate(event.target.value)} />
-        <select aria-label="Calendar view" value={view} onChange={(event) => setView(event.target.value as ViewMode)}>
-          <option value="day">Day</option>
-          <option value="week">Week</option>
-          <option value="month">Month</option>
-          <option value="agenda">Agenda</option>
-        </select>
-        <strong>{view === "day" ? formattedDate : `${range.from} to ${range.to}`}</strong>
-      </section>
-      {showCalendars && <section className="card calendar-settings">
-        <div className="section-heading">
-          <div><h2>Visible calendars</h2><p className="muted">Choose which synchronized calendars appear in the family schedule.</p></div>
-          <span className="muted">{calendars.filter((calendar) => calendar.visible).length} of {calendars.length} enabled</span>
-        </div>
-        {calendars.length === 0 ? <p className="empty">No calendars have been synchronized yet.</p> :
-          <div className="calendar-list">{calendars.map((calendar) => (
-            <label className="calendar-option" key={calendar.id}>
-              <input type="checkbox" checked={calendar.visible} onChange={() => void toggleCalendar(calendar)} />
-              <span className="calendar-swatch" style={{ backgroundColor: calendar.color ?? "#2563eb" }} />
-              <span><strong>{calendar.name}</strong><small>{calendar.accountEmail ?? "Google Calendar"}</small></span>
-            </label>
-          ))}</div>}
-      </section>}
       {message && <p className="notice">{message}</p>}
+      {renderWeather()}
+      <MarkdownMiniApp role={role} />
       <section className="card task-card">
         <div className="section-heading">
-          <div><h2>Jobs and chores</h2><p className="muted">Daily, weekly, and rotating assignments for {formattedDate}.</p></div>
+          <div><p className="eyebrow">Household tasks</p><p className="muted">Daily, weekly, and rotating assignments for {formattedDate}.</p></div>
           <button type="button" className="secondary create-task-button" onClick={() => setShowTaskForm((current) => !current)}>
             {showTaskForm ? "Cancel" : "+ Create new"}
           </button>
@@ -434,9 +478,45 @@ export default function Dashboard() {
         {activeTasks.length === 0 ? <p className="empty">{tasks.length === 0 ? "No jobs assigned for this day." : `No jobs for ${activeTab?.label ?? "this person"}.`}</p> :
           <div className="task-list" role="tabpanel">{activeTasks.map(renderTask)}</div>}
       </section>
-      <section className="card">
-        <div className="section-heading"><h2>Family schedule</h2><span className="muted">{events.length} events</span></div>
-        {events.length === 0 ? <p className="empty">No events in this view. Connect Google Calendar or enable a calendar.</p> :
+      <section className="card calendar-card">
+        <div className="section-heading calendar-heading">
+          <div><p className="eyebrow">Calendar</p><span className="muted">{events.length} events</span></div>
+          <div className="actions">
+            {calendars.length === 0 && <a className="button secondary" href="/api/google/connect">Connect Google Calendar</a>}
+            <button className="secondary" onClick={syncGoogle}>Sync now</button>
+            <button className="secondary" onClick={() => setShowCalendars((current) => !current)}>
+              {showCalendars ? "Hide calendars" : "Choose calendars"}
+            </button>
+          </div>
+        </div>
+        <div className="toolbar">
+          <button className="secondary" onClick={() => setDate(localDateKey(new Date()))}>Today</button>
+          <button className="secondary" aria-label="Previous period" onClick={() => moveDate(-1)}>‹</button>
+          <button className="secondary" aria-label="Next period" onClick={() => moveDate(1)}>›</button>
+          <input aria-label="Select date" type="date" value={date} onChange={(event) => setDate(event.target.value)} />
+          <select aria-label="Calendar view" value={view} onChange={(event) => setView(event.target.value as ViewMode)}>
+            <option value="day">Day</option>
+            <option value="week">Week</option>
+            <option value="month">Month</option>
+            <option value="agenda">Agenda</option>
+          </select>
+          <strong>{view === "day" ? formattedDate : `${range.from} to ${range.to}`}</strong>
+        </div>
+        {showCalendars && <div className="calendar-settings">
+          <div className="section-heading">
+            <div><h3>Visible calendars</h3><p className="muted">Choose which synchronized calendars appear in the shared schedule.</p></div>
+            <span className="muted">{calendars.filter((calendar) => calendar.visible).length} of {calendars.length} enabled</span>
+          </div>
+          {calendars.length === 0 ? <p className="empty">No calendars have been synchronized yet.</p> :
+            <div className="calendar-list">{calendars.map((calendar) => (
+              <label className="calendar-option" key={calendar.id}>
+                <input type="checkbox" checked={calendar.visible} onChange={() => void toggleCalendar(calendar)} />
+                <span className="calendar-swatch" style={{ backgroundColor: calendar.color ?? "#2563eb" }} />
+                <span><strong>{calendar.name}</strong><small>{calendar.accountEmail ?? "Google Calendar"}</small></span>
+              </label>
+            ))}</div>}
+        </div>}
+        {events.length === 0 ? <p className="empty">No events in this view. {calendars.length === 0 ? "Connect Google Calendar to get started." : "Enable a calendar or try another date."}</p> :
           view === "month" ? <div className="month-grid">{visibleDays.map((day) => (
             <div className="month-day" key={day}><strong>{dateFromKey(day).toLocaleDateString(undefined, { weekday: "short", day: "numeric" })}</strong>
               {(groupedEvents.get(day) ?? []).map((event) => <div className="month-event" key={event.id} style={{ borderLeftColor: event.color ?? "#2563eb" }}>{event.title}</div>)}

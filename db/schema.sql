@@ -116,7 +116,7 @@ CREATE TABLE IF NOT EXISTS task_history (
 );
 
 INSERT INTO workspaces (id, name, timezone)
-VALUES ('00000000-0000-0000-0000-000000000001', 'Family Hub', 'America/Chicago')
+VALUES ('00000000-0000-0000-0000-000000000001', 'Household Hub', 'America/Chicago')
 ON CONFLICT (id) DO NOTHING;
 
 INSERT INTO people (id, workspace_id, name, color)

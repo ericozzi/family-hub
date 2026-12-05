@@ -1,6 +1,6 @@
-# Family Hub
+# Household Hub
 
-Family Hub is a mobile-first, self-hosted household calendar foundation.
+Household Hub is a mobile-first, self-hosted shared calendar foundation.
 This implementation covers the first two plan phases:
 
 - Phase 1: Docker/Portainer foundation, PostgreSQL schema, health checks,
@@ -12,7 +12,7 @@ This implementation covers the first two plan phases:
 
 ```bash
 cp .env.example .env
-# Edit .env and replace SESSION_SECRET. Set ADMIN_EMAIL to the cozzi.us
+# Edit .env and replace SESSION_SECRET. Set ADMIN_EMAIL to the administrator
 # account that should receive the administrator role. Set ALLOWED_DOMAIN to
 # the Google email domain permitted to sign in.
 docker compose up -d --build
@@ -27,7 +27,7 @@ when the application is accessed through HTTPS.
 ### Cloudflare Tunnel
 
 Create a named tunnel in Cloudflare, configure its public hostname (for
-example, `familyhub.cozzi.cc`) to route to:
+example, `calendar.example.com`) to route to:
 
 ```text
 http://app:3000
@@ -45,7 +45,7 @@ the Cloudflare origin can use the `app` service name. Set `APP_URL`,
 `COOKIE_SECURE=true`, `GOOGLE_AUTH_REDIRECT_URI`, and `GOOGLE_REDIRECT_URI`
 to the HTTPS hostname before using Google OAuth. Keep the token secret.
 
-The default database schema creates a workspace named `Family Hub`, an
+The default database schema creates a workspace named `Household Hub`, an
 `Everyone` person, and the user account tables. Users sign in with Google;
 only verified accounts from `ALLOWED_DOMAIN` are allowed. `ADMIN_EMAIL`
 identifies the administrator; other allowed accounts are normal users.

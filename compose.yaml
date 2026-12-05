@@ -44,6 +44,7 @@ services:
     volumes:
       - postgres-data:/var/lib/postgresql/data
       - ./db/schema.sql:/docker-entrypoint-initdb.d/001-schema.sql:ro
+      - ./db/009-markdown-document.sql:/docker-entrypoint-initdb.d/009-markdown-document.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U familyhub -d familyhub"]
       interval: 10s
