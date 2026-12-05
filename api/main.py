@@ -1,0 +1,538 @@
+import os
+import re
+import uuid
+from datetime import date, datetime, timedelta
+from typing import Annotated
+from urllib.parse import urlencode
+
+import httpx
+from fastapi import Cookie, FastAPI, Header, HTTPException, Request, Response
+from fastapi.responses import JSONResponse, RedirectResponse
+from google_auth_oauthlib.flow import Flow
+from pydantic import BaseModel
+
+from .auth import SESSION_COOKIE, STATE_COOKIE, Session, create_session, verify_session
+from .db import WORKSPACE_ID, connection
+from .google_sync import sync_all_connections, sync_source_by_channel
+from .secrets import encrypt_secret
+
+app = FastAPI(title="Household Hub API")
+
+
+def current_session(cookie: str | None) -> Session:
+    session = verify_session(cookie)
+    if not session:
+        raise HTTPException(401, "Unauthorized")
+    return session
+
+
+def google_config(redirect_uri: str) -> dict:
+    client_id, client_secret = os.getenv("GOOGLE_CLIENT_ID"), os.getenv("GOOGLE_CLIENT_SECRET")
+    if not client_id or not client_secret:
+        raise HTTPException(503, "Google OAuth is not configured.")
+    return {"web": {"client_id": client_id, "client_secret": client_secret,
+                    "auth_uri": "https://accounts.google.com/o/oauth2/auth",
+                    "token_uri": "https://oauth2.googleapis.com/token",
+                    "redirect_uris": [redirect_uri]}}
+
+
+def set_session(response: Response, session: Session) -> None:
+    response.set_cookie(SESSION_COOKIE, create_session(session), max_age=14 * 86400,
+                        httponly=True, samesite="lax",
+                        secure=os.getenv("COOKIE_SECURE") == "true" or os.getenv("APP_URL", "").startswith("https://"),
+                        path="/")
+
+
+@app.get("/api/health")
+def health():
+    try:
+        with connection() as conn:
+            conn.execute("SELECT 1")
+        return {"status": "ok", "database": "ok"}
+    except Exception:
+        return JSONResponse({"status": "degraded", "database": "unavailable"}, status_code=503)
+
+
+@app.get("/api/auth/session")
+def auth_session(family_hub_session: Annotated[str | None, Cookie()] = None):
+    session = verify_session(family_hub_session)
+    return {"authenticated": bool(session), "email": session.email if session else None,
+            "role": session.role if session else None}
+
+
+@app.post("/api/auth/logout")
+def logout():
+    response = RedirectResponse("/login", status_code=303)
+    response.delete_cookie(SESSION_COOKIE, path="/")
+    return response
+
+
+@app.get("/api/auth/google")
+def google_login(response: Response):
+    redirect_uri = os.getenv("GOOGLE_AUTH_REDIRECT_URI", "")
+    if not redirect_uri:
+        raise HTTPException(503, "Google OAuth is not configured.")
+    flow = Flow.from_client_config(google_config(redirect_uri), scopes=["openid", "email", "profile"])
+    flow.redirect_uri = redirect_uri
+    url, state = flow.authorization_url(access_type="offline", prompt="select_account")
+    redirect = RedirectResponse(url)
+    redirect.set_cookie(STATE_COOKIE, state, max_age=600, httponly=True, samesite="lax", path="/")
+    return redirect
+
+
+@app.get("/api/auth/google/callback")
+async def google_callback(request: Request, code: str | None = None, state: str | None = None,
+                          family_hub_google_state: Annotated[str | None, Cookie()] = None):
+    if not state or state != family_hub_google_state:
+        raise HTTPException(400, "Invalid Google sign-in state")
+    if not code:
+        raise HTTPException(400, "Missing Google authorization code")
+    redirect_uri = os.getenv("GOOGLE_AUTH_REDIRECT_URI", "")
+    flow = Flow.from_client_config(google_config(redirect_uri), scopes=["openid", "email", "profile"], state=state)
+    flow.redirect_uri = redirect_uri
+    try:
+        flow.fetch_token(code=code)
+        profile = (await httpx.AsyncClient().get("https://www.googleapis.com/oauth2/v2/userinfo",
+                                                  headers={"Authorization": f"Bearer {flow.credentials.token}"})).json()
+    except Exception as error:
+        raise HTTPException(400, "Google sign-in expired. Please start sign-in again.") from error
+    email = (profile.get("email") or "").strip().lower()
+    domain = os.getenv("ALLOWED_DOMAIN", "example.com").strip().lower()
+    if not email or profile.get("verified_email") is not True or not email.endswith(f"@{domain}"):
+        raise HTTPException(403, f"Only verified Google accounts from {domain} may access Household Hub.")
+    admin_email = os.getenv("ADMIN_EMAIL", "").strip().lower()
+    with connection() as conn:
+        row = conn.execute(
+            """INSERT INTO users (id, google_subject, email, display_name, role)
+               VALUES (%s,%s,%s,%s,CASE WHEN %s <> '' AND %s=%s THEN 'admin' ELSE 'user' END)
+               ON CONFLICT (email) DO UPDATE SET google_subject=EXCLUDED.google_subject,
+                 display_name=EXCLUDED.display_name,
+                 role=CASE WHEN %s <> '' AND users.email=%s THEN 'admin' ELSE users.role END,
+                 last_login_at=now()
+               RETURNING id, email, role""",
+            (str(uuid.uuid4()), profile["id"], email, (profile.get("name") or email).strip(),
+             admin_email, email, admin_email, admin_email, email),
+        ).fetchone()
+    redirect = RedirectResponse("/dashboard")
+    redirect.delete_cookie(STATE_COOKIE, path="/")
+    set_session(redirect, Session(str(row[0]), row[1], row[2]))
+    return redirect
+
+
+@app.get("/api/events")
+def events(request: Request, family_hub_session: Annotated[str | None, Cookie()] = None):
+    current_session(family_hub_session)
+    params = request.query_params
+    one_day = params.get("date")
+    from_date, to_date = params.get("from", one_day), params.get("to", one_day)
+    if one_day:
+        to_date = (date.fromisoformat(one_day) + timedelta(days=1)).isoformat()
+    if not from_date or not to_date:
+        raise HTTPException(400, "date or from/to must be YYYY-MM-DD")
+    try:
+        start, end = date.fromisoformat(from_date), date.fromisoformat(to_date)
+    except ValueError as error:
+        raise HTTPException(400, "date or from/to must be YYYY-MM-DD") from error
+    if start >= end:
+        raise HTTPException(400, "to must be after from")
+    with connection() as conn:
+        rows = conn.execute(
+            """SELECT e.id, e.title, e.starts_at, e.ends_at, e.all_day, s.name, s.color, e.location
+               FROM calendar_events e JOIN calendar_sources s ON s.id=e.source_id
+               JOIN calendar_connections c ON c.id=s.connection_id JOIN workspaces w ON w.id=c.workspace_id
+               WHERE c.workspace_id=%s AND s.visible=true AND e.status!='cancelled'
+                 AND ((e.all_day=true AND e.starts_at < (%s::date::timestamp AT TIME ZONE 'UTC')
+                       AND e.ends_at > (%s::date::timestamp AT TIME ZONE 'UTC'))
+                   OR (e.all_day=false AND e.starts_at < (%s::date::timestamp AT TIME ZONE w.timezone)
+                       AND e.ends_at > (%s::date::timestamp AT TIME ZONE w.timezone)))
+               ORDER BY e.all_day DESC, e.starts_at""",
+            (WORKSPACE_ID, end, start, end, start),
+        ).fetchall()
+    return {"events": [{"id": str(r[0]), "title": r[1], "startsAt": r[2], "endsAt": r[3],
+                        "allDay": r[4], "calendarName": r[5], "color": r[6], "location": r[7]} for r in rows]}
+
+
+@app.get("/api/calendars")
+def calendars(family_hub_session: Annotated[str | None, Cookie()] = None):
+    current_session(family_hub_session)
+    with connection() as conn:
+        rows = conn.execute(
+            """SELECT s.id,s.name,s.color,s.visible,c.account_email FROM calendar_sources s
+               JOIN calendar_connections c ON c.id=s.connection_id
+               WHERE c.workspace_id=%s ORDER BY c.account_email,s.name""", (WORKSPACE_ID,)).fetchall()
+    return {"calendars": [{"id": str(r[0]), "name": r[1], "color": r[2], "visible": r[3], "accountEmail": r[4]} for r in rows]}
+
+
+class CalendarVisibility(BaseModel):
+    id: str
+    visible: bool
+
+
+@app.patch("/api/calendars")
+def update_calendar(body: CalendarVisibility, family_hub_session: Annotated[str | None, Cookie()] = None):
+    current_session(family_hub_session)
+    with connection() as conn:
+        row = conn.execute(
+            """UPDATE calendar_sources s SET visible=%s FROM calendar_connections c
+               WHERE s.id=%s AND s.connection_id=c.id AND c.workspace_id=%s
+               RETURNING s.id,s.visible""", (body.visible, body.id, WORKSPACE_ID)).fetchone()
+    if not row:
+        raise HTTPException(404, "Calendar not found")
+    return {"calendar": {"id": str(row[0]), "visible": row[1]}}
+
+
+@app.get("/api/markdown")
+def get_markdown(family_hub_session: Annotated[str | None, Cookie()] = None):
+    session = current_session(family_hub_session)
+    with connection() as conn:
+        row = conn.execute("SELECT content,updated_at FROM markdown_documents WHERE workspace_id=%s", (WORKSPACE_ID,)).fetchone()
+    return {"content": row[0] if row else "", "updatedAt": row[1] if row else None, "canEdit": session.role == "admin"}
+
+
+class MarkdownBody(BaseModel):
+    content: str
+
+
+@app.put("/api/markdown")
+def put_markdown(body: MarkdownBody, family_hub_session: Annotated[str | None, Cookie()] = None):
+    session = current_session(family_hub_session)
+    if session.role != "admin":
+        raise HTTPException(403, "Administrator access required")
+    if len(body.content) > 200_000:
+        raise HTTPException(413, "Markdown content must be 200,000 characters or fewer")
+    with connection() as conn:
+        row = conn.execute(
+            """INSERT INTO markdown_documents(workspace_id,content,updated_by) VALUES(%s,%s,%s)
+               ON CONFLICT(workspace_id) DO UPDATE SET content=EXCLUDED.content,
+                 updated_by=EXCLUDED.updated_by,updated_at=now()
+               RETURNING content,updated_at""", (WORKSPACE_ID, body.content, session.user_id)).fetchone()
+    return {"content": row[0], "updatedAt": row[1], "canEdit": True}
+
+
+SCHEDULE_TYPES = {"once", "daily", "weekly", "weekly_assignment", "non_school_weekly"}
+TASK_STATUSES = {"pending", "completed", "skipped"}
+
+
+def _add_days(value: date, amount: int) -> date:
+    return value + timedelta(days=amount)
+
+
+def _applies_on(schedule_type: str, due_date: date, created_at: date, weekdays: list[int], template_date: date | None) -> bool:
+    if schedule_type == "once":
+        return template_date == due_date
+    if schedule_type in {"daily", "weekly_assignment"}:
+        return True
+    if schedule_type == "non_school_weekly":
+        return due_date.weekday() in {5, 6}
+    return due_date.weekday() in weekdays
+
+
+def _occurrence_index(schedule_type: str, due_date: date, created_at: date, weekdays: list[int]) -> int:
+    if schedule_type == "once":
+        return 0
+    if schedule_type in {"weekly_assignment", "non_school_weekly"}:
+        return max(0, (due_date - created_at).days // 7)
+    index = 0
+    current = created_at
+    while current <= due_date:
+        if schedule_type == "daily" or current.weekday() in weekdays:
+            if current == due_date:
+                return index
+            index += 1
+        current += timedelta(days=1)
+    return index
+
+
+def _ensure_instances(cur, templates: list[dict], start: date, end: date) -> None:
+    for template in templates:
+        current = start
+        created = template["created_at"].date()
+        while current < end:
+            if _applies_on(template["schedule_type"], current, created, template["weekdays"], template["due_date"]):
+                assignees = template["assigned_person_ids"] or []
+                index = _occurrence_index(template["schedule_type"], current, created, template["weekdays"])
+                assigned = assignees[index % len(assignees)] if assignees else None
+                cur.execute(
+                    """INSERT INTO task_instances(id,template_id,due_date,assigned_person_id)
+                       VALUES(%s,%s,%s,%s) ON CONFLICT(template_id,due_date) DO NOTHING""",
+                    (str(uuid.uuid4()), template["id"], current, assigned),
+                )
+            current += timedelta(days=1)
+
+
+@app.get("/api/tasks")
+def get_tasks(request: Request, family_hub_session: Annotated[str | None, Cookie()] = None):
+    current_session(family_hub_session)
+    start_text, end_text = request.query_params.get("from"), request.query_params.get("to")
+    try:
+        start, end = date.fromisoformat(start_text or ""), date.fromisoformat(end_text or "")
+    except ValueError as error:
+        raise HTTPException(400, "from and to must be YYYY-MM-DD with to after from") from error
+    if start >= end:
+        raise HTTPException(400, "from and to must be YYYY-MM-DD with to after from")
+    with connection() as conn:
+        templates = conn.execute(
+            """SELECT id,title,description,schedule_type,due_date,weekdays,assigned_person_ids,
+                      created_at,reward_cents,required_people
+               FROM task_templates WHERE workspace_id=%s AND active=true""", (WORKSPACE_ID,)).fetchall()
+        template_keys = ("id", "title", "description", "schedule_type", "due_date", "weekdays",
+                         "assigned_person_ids", "created_at", "reward_cents", "required_people")
+        template_rows = [dict(zip(template_keys, row)) for row in templates]
+        _ensure_instances(conn.cursor(), template_rows, start, end)
+        rows = conn.execute(
+            """SELECT i.id,i.due_date,i.status,t.id,t.title,t.description,t.reward_cents,t.required_people,
+                      COALESCE(participants.assignees,'[]'::json),COALESCE(history.entries,'[]'::json)
+               FROM task_instances i JOIN task_templates t ON t.id=i.template_id
+               LEFT JOIN LATERAL (
+                 SELECT json_agg(json_build_object('id',p.id,'name',p.name,'isSignup',p.is_signup)
+                                 ORDER BY p.name) assignees
+                 FROM (SELECT p.id,p.name,false is_signup FROM people p WHERE p.id=i.assigned_person_id
+                       UNION SELECT p.id,p.name,true FROM people p JOIN task_instance_assignees a ON a.person_id=p.id
+                       WHERE a.task_instance_id=i.id) p
+               ) participants ON true
+               LEFT JOIN LATERAL (
+                 SELECT json_agg(json_build_object('id',h.id,'action',h.action,'actor',h.actor,
+                   'previousStatus',h.previous_status,'newStatus',h.new_status,
+                   'previousAssignedPersonId',h.previous_assigned_person_id,
+                   'newAssignedPersonId',h.new_assigned_person_id,'personId',h.person_id,
+                   'createdAt',h.created_at) ORDER BY h.created_at DESC) entries
+                 FROM task_history h WHERE h.task_instance_id=i.id
+               ) history ON true
+               WHERE t.workspace_id=%s AND i.due_date >= %s AND i.due_date < %s
+               ORDER BY i.due_date,i.status,t.title""", (WORKSPACE_ID, start, end)).fetchall()
+        people = conn.execute("SELECT id,name FROM people WHERE workspace_id=%s ORDER BY name", (WORKSPACE_ID,)).fetchall()
+    tasks = [{"id": str(r[0]), "dueDate": r[1], "status": r[2], "templateId": str(r[3]), "title": r[4],
+              "description": r[5], "rewardCents": r[6], "requiredPeople": r[7],
+              "assignees": r[8], "history": r[9]} for r in rows]
+    return {"tasks": tasks, "people": [{"id": str(r[0]), "name": r[1]} for r in people]}
+
+
+class TaskBody(BaseModel):
+    title: str
+    description: str | None = None
+    scheduleType: str
+    dueDate: str | None = None
+    weekdays: list[int] = []
+    assignees: list[str] = []
+    rewardCents: int | None = None
+    requiredPeople: int = 1
+
+
+@app.post("/api/tasks", status_code=201)
+def create_task(body: TaskBody, family_hub_session: Annotated[str | None, Cookie()] = None):
+    current_session(family_hub_session)
+    if not body.title.strip() or body.scheduleType not in SCHEDULE_TYPES:
+        raise HTTPException(400, "title and a valid scheduleType are required")
+    due = None
+    if body.scheduleType == "once":
+        try:
+            due = date.fromisoformat(body.dueDate or "")
+        except ValueError as error:
+            raise HTTPException(400, "A one-time task requires dueDate") from error
+    weekdays = sorted({day for day in body.weekdays if 0 <= day <= 6}) if body.scheduleType == "weekly" else []
+    if body.scheduleType == "weekly" and not weekdays:
+        raise HTTPException(400, "A weekly task requires at least one weekday")
+    if body.requiredPeople < 1:
+        raise HTTPException(400, "requiredPeople must be a positive integer")
+    if body.rewardCents is not None and body.rewardCents < 0:
+        raise HTTPException(400, "rewardCents must be a non-negative integer")
+    with connection() as conn:
+        person_ids = []
+        for name in {item.strip() for item in body.assignees if item.strip()}:
+            row = conn.execute("SELECT id FROM people WHERE workspace_id=%s AND lower(name)=lower(%s) LIMIT 1",
+                               (WORKSPACE_ID, name)).fetchone()
+            if not row:
+                row = (str(uuid.uuid4()),)
+                conn.execute("INSERT INTO people(id,workspace_id,name) VALUES(%s,%s,%s)",
+                             (row[0], WORKSPACE_ID, name))
+            person_ids.append(row[0])
+        conn.execute(
+            """INSERT INTO task_templates(id,workspace_id,title,description,schedule_type,due_date,weekdays,
+               assigned_person_ids,reward_cents,required_people) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+            (str(uuid.uuid4()), WORKSPACE_ID, body.title.strip(), body.description.strip() if body.description else None,
+             body.scheduleType, due, weekdays, person_ids, body.rewardCents, body.requiredPeople),
+        )
+    return {"ok": True}
+
+
+class TaskUpdate(BaseModel):
+    status: str | None = None
+    assignedPersonId: str | None = None
+    signupPersonId: str | None = None
+    withdrawPersonId: str | None = None
+
+
+@app.patch("/api/tasks/{task_id}")
+def update_task(task_id: str, body: TaskUpdate, family_hub_session: Annotated[str | None, Cookie()] = None):
+    session = current_session(family_hub_session)
+    if body.status and body.status not in TASK_STATUSES:
+        raise HTTPException(400, "Invalid task status")
+    if body.signupPersonId and body.withdrawPersonId:
+        raise HTTPException(400, "Choose sign-up or withdrawal, not both")
+    with connection() as conn:
+        if body.signupPersonId or body.withdrawPersonId:
+            row = conn.execute(
+                """SELECT t.required_people,i.assigned_person_id FROM task_instances i
+                   JOIN task_templates t ON t.id=i.template_id
+                   WHERE i.id=%s AND t.workspace_id=%s FOR UPDATE""", (task_id, WORKSPACE_ID)).fetchone()
+            if not row:
+                raise HTTPException(404, "Task not found")
+            person_id = body.signupPersonId or body.withdrawPersonId
+            if not conn.execute("SELECT 1 FROM people WHERE id=%s AND workspace_id=%s", (person_id, WORKSPACE_ID)).fetchone():
+                raise HTTPException(404, "Person not found")
+            if body.signupPersonId:
+                count = conn.execute(
+                    """SELECT COUNT(DISTINCT person_id) FROM (
+                       SELECT assigned_person_id person_id FROM task_instances WHERE id=%s AND assigned_person_id IS NOT NULL
+                       UNION SELECT person_id FROM task_instance_assignees WHERE task_instance_id=%s) p""",
+                    (task_id, task_id)).fetchone()[0]
+                if count >= row[0]:
+                    raise HTTPException(409, "This job already has all required participants")
+                inserted = conn.execute(
+                    """INSERT INTO task_instance_assignees(task_instance_id,person_id) VALUES(%s,%s)
+                       ON CONFLICT DO NOTHING RETURNING person_id""", (task_id, person_id)).fetchone()
+                if inserted:
+                    conn.execute("INSERT INTO task_history(id,task_instance_id,action,actor,person_id) VALUES(%s,%s,'signed_up',%s,%s)",
+                                 (str(uuid.uuid4()), task_id, session.email, person_id))
+            else:
+                deleted = conn.execute("DELETE FROM task_instance_assignees WHERE task_instance_id=%s AND person_id=%s RETURNING person_id",
+                                       (task_id, person_id)).fetchone()
+                if deleted:
+                    conn.execute("INSERT INTO task_history(id,task_instance_id,action,actor,person_id) VALUES(%s,%s,'withdrew',%s,%s)",
+                                 (str(uuid.uuid4()), task_id, session.email, person_id))
+            return {"ok": True}
+        current = conn.execute(
+            """SELECT i.status,i.assigned_person_id FROM task_instances i JOIN task_templates t ON t.id=i.template_id
+               WHERE i.id=%s AND t.workspace_id=%s FOR UPDATE""", (task_id, WORKSPACE_ID)).fetchone()
+        if not current:
+            raise HTTPException(404, "Task not found")
+        next_status, next_person = body.status or current[0], body.assignedPersonId if body.assignedPersonId is not None else current[1]
+        if next_person and not conn.execute("SELECT 1 FROM people WHERE id=%s AND workspace_id=%s", (next_person, WORKSPACE_ID)).fetchone():
+            raise HTTPException(404, "Person not found")
+        result = conn.execute(
+            """UPDATE task_instances SET status=%s,assigned_person_id=%s,
+               completed_at=CASE WHEN %s='completed' THEN now() WHEN %s='pending' THEN NULL ELSE completed_at END,
+               completed_by=CASE WHEN %s='completed' THEN %s ELSE completed_by END,updated_at=now()
+               WHERE id=%s RETURNING id,status,assigned_person_id""",
+            (next_status, next_person, next_status, next_status, next_status, session.email, task_id)).fetchone()
+        if current[0] != next_status:
+            conn.execute("INSERT INTO task_history(id,task_instance_id,action,actor,previous_status,new_status) VALUES(%s,%s,'status_changed',%s,%s,%s)",
+                         (str(uuid.uuid4()), task_id, session.email, current[0], next_status))
+        if current[1] != next_person:
+            conn.execute("INSERT INTO task_history(id,task_instance_id,action,actor,previous_assigned_person_id,new_assigned_person_id) VALUES(%s,%s,'reassigned',%s,%s,%s)",
+                         (str(uuid.uuid4()), task_id, session.email, current[1], next_person))
+    return {"task": {"id": str(result[0]), "status": result[1], "assignedPersonId": str(result[2]) if result[2] else None}}
+
+
+@app.delete("/api/tasks/{task_id}")
+def delete_task(task_id: str, family_hub_session: Annotated[str | None, Cookie()] = None):
+    current_session(family_hub_session)
+    with connection() as conn:
+        row = conn.execute(
+            """DELETE FROM task_templates t WHERE t.workspace_id=%s AND t.id=(
+               SELECT i.template_id FROM task_instances i WHERE i.id=%s) RETURNING t.id""",
+            (WORKSPACE_ID, task_id)).fetchone()
+    if not row:
+        raise HTTPException(404, "Task not found")
+    return {"ok": True}
+
+
+WEATHER = {0:"Clear sky",1:"Mainly clear",2:"Partly cloudy",3:"Overcast",45:"Foggy",48:"Rime fog",
+           51:"Light drizzle",53:"Drizzle",55:"Heavy drizzle",61:"Light rain",63:"Rain",65:"Heavy rain",
+           71:"Light snow",73:"Snow",75:"Heavy snow",80:"Light showers",81:"Showers",82:"Heavy showers",
+           95:"Thunderstorm",96:"Thunderstorm with hail",99:"Thunderstorm with heavy hail"}
+
+
+@app.get("/api/weather")
+async def weather(latitude: float | None = None, longitude: float | None = None):
+    if latitude is None or longitude is None or not -90 <= latitude <= 90 or not -180 <= longitude <= 180:
+        raise HTTPException(400, "Valid latitude and longitude are required.")
+    params = {"latitude": latitude, "longitude": longitude,
+              "current": "temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m",
+              "daily": "weather_code,temperature_2m_max,temperature_2m_min", "temperature_unit": "fahrenheit",
+              "wind_speed_unit": "mph", "timezone": "auto", "forecast_days": 5}
+    try:
+        async with httpx.AsyncClient() as client:
+            response = await client.get("https://api.open-meteo.com/v1/forecast", params=params)
+            response.raise_for_status()
+            data = response.json()
+    except httpx.HTTPError as error:
+        raise HTTPException(502, "Unable to load weather right now.") from error
+    current = data["current"]
+    return {"timezone": data["timezone"], "current": {
+        "temperature": current["temperature_2m"], "feelsLike": current["apparent_temperature"],
+        "humidity": current["relative_humidity_2m"], "windSpeed": current["wind_speed_10m"],
+        "description": WEATHER.get(current["weather_code"], "Unknown conditions")},
+        "forecast": [{"date": day, "high": data["daily"]["temperature_2m_max"][i],
+                      "low": data["daily"]["temperature_2m_min"][i],
+                      "description": WEATHER.get(data["daily"]["weather_code"][i], "Unknown conditions")}
+                     for i, day in enumerate(data["daily"]["time"])]}
+
+
+@app.post("/api/google/sync")
+def google_sync(family_hub_session: Annotated[str | None, Cookie()] = None):
+    current_session(family_hub_session)
+    result = sync_all_connections()
+    return JSONResponse(result, status_code=207 if result["errors"] else 200)
+
+
+@app.post("/api/google/maintenance")
+def google_maintenance(x_cron_secret: Annotated[str | None, Header()] = None):
+    if not os.getenv("CRON_SECRET") or x_cron_secret != os.getenv("CRON_SECRET"):
+        raise HTTPException(401, "Unauthorized")
+    result = sync_all_connections()
+    return JSONResponse(result, status_code=207 if result["errors"] else 200)
+
+
+@app.get("/api/google/connect")
+def google_connect(family_hub_session: Annotated[str | None, Cookie()] = None):
+    if not verify_session(family_hub_session):
+        return RedirectResponse("/login")
+    redirect_uri = os.getenv("GOOGLE_REDIRECT_URI", "")
+    if not redirect_uri:
+        raise HTTPException(503, "Google OAuth is not configured. Set GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, and GOOGLE_REDIRECT_URI.")
+    flow = Flow.from_client_config(google_config(redirect_uri),
+                                   scopes=["https://www.googleapis.com/auth/calendar.readonly", "openid", "email", "profile"])
+    flow.redirect_uri = redirect_uri
+    url, _ = flow.authorization_url(access_type="offline", prompt="consent")
+    return RedirectResponse(url)
+
+
+@app.get("/api/google/callback")
+async def google_calendar_callback(code: str | None = None, family_hub_session: Annotated[str | None, Cookie()] = None):
+    if not verify_session(family_hub_session):
+        return RedirectResponse("/login")
+    if not code:
+        raise HTTPException(400, "Missing OAuth authorization code")
+    redirect_uri = os.getenv("GOOGLE_REDIRECT_URI", "")
+    flow = Flow.from_client_config(google_config(redirect_uri),
+                                   scopes=["https://www.googleapis.com/auth/calendar.readonly", "openid", "email", "profile"])
+    flow.redirect_uri = redirect_uri
+    flow.fetch_token(code=code)
+    token = flow.credentials
+    async with httpx.AsyncClient() as client:
+        profile = (await client.get("https://www.googleapis.com/oauth2/v2/userinfo",
+                                    headers={"Authorization": f"Bearer {token.token}"})).json()
+    with connection() as conn:
+        conn.execute(
+            """INSERT INTO calendar_connections(id,workspace_id,provider,account_email,access_token,refresh_token,expiry_date)
+               VALUES(%s,%s,'google',%s,%s,%s,%s)
+               ON CONFLICT(workspace_id,provider,account_email) DO UPDATE SET
+                 access_token=EXCLUDED.access_token,refresh_token=EXCLUDED.refresh_token,expiry_date=EXCLUDED.expiry_date""",
+            (str(uuid.uuid4()), WORKSPACE_ID, profile.get("email"), encrypt_secret(token.token),
+             encrypt_secret(token.refresh_token or ""), int(token.expiry.timestamp() * 1000) if token.expiry else None),
+        )
+    return RedirectResponse("/dashboard")
+
+
+@app.post("/api/google/notifications")
+def google_notification(x_goog_channel_id: Annotated[str | None, Header()] = None,
+                        x_goog_resource_id: Annotated[str | None, Header()] = None,
+                        x_goog_channel_token: Annotated[str | None, Header()] = None):
+    if not x_goog_channel_id or not x_goog_resource_id or not x_goog_channel_token:
+        return Response(status_code=204)
+    try:
+        events = sync_source_by_channel(x_goog_channel_id, x_goog_resource_id, x_goog_channel_token)
+        return {"ok": True, "events": events}
+    except Exception:
+        return Response(status_code=204)

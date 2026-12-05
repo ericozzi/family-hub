@@ -92,9 +92,12 @@ directly to the public internet.
 
 ## Development
 
-The application uses Next.js, TypeScript, PostgreSQL, and `googleapis`.
-Node.js is not required on the host when using the Docker build:
+The application uses Next.js and TypeScript for the frontend, FastAPI and
+Python for backend APIs and synchronization, PostgreSQL for persistence, and
+Google's Python API clients for calendar integration. Node.js and Python are
+not required on the host when using Docker:
 
 ```bash
-docker build -t family-hub .
+docker compose build
+docker compose run --rm api pytest -q api/tests
 ```

@@ -2,7 +2,8 @@
 
 import { useEffect, useMemo, useState } from "react";
 import MarkdownMiniApp from "./markdown-mini-app";
-import type { UserRole } from "@/lib/auth";
+
+type UserRole = "admin" | "user";
 
 type ViewMode = "day" | "week" | "month" | "agenda";
 
