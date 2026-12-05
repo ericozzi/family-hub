@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS users (
   email TEXT NOT NULL UNIQUE,
   display_name TEXT NOT NULL,
   role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('admin', 'user')),
+  active BOOLEAN NOT NULL DEFAULT true,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   last_login_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -73,7 +74,7 @@ CREATE TABLE IF NOT EXISTS task_templates (
   workspace_id UUID NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
   title TEXT NOT NULL,
   description TEXT,
-  schedule_type TEXT NOT NULL CHECK (schedule_type IN ('once', 'daily', 'weekly', 'weekly_assignment', 'non_school_weekly')),
+  schedule_type TEXT NOT NULL CHECK (schedule_type IN ('once', 'daily', 'weekly', 'weekly_assignment', 'weekly_rotation', 'non_school_weekly')),
   due_date DATE,
   weekdays INTEGER[] NOT NULL DEFAULT '{}',
   assigned_person_ids UUID[] NOT NULL DEFAULT '{}',

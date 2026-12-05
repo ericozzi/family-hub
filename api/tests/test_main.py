@@ -32,3 +32,11 @@ def test_health_reports_database_status(monkeypatch):
     response = TestClient(main.app).get("/api/health")
     assert response.status_code == 200
     assert response.json() == {"status": "ok", "database": "ok"}
+
+
+def test_task_owner_and_rotation_order_is_preserved():
+    assert main._ordered_person_ids("owner", ["first", "owner", "second", "first"]) == [
+        "owner",
+        "first",
+        "second",
+    ]

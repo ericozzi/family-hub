@@ -1,6 +1,7 @@
 import os
 import re
 import uuid
+import logging
 from datetime import date, datetime, timedelta
 from typing import Annotated
 from urllib.parse import urlencode
@@ -9,14 +10,21 @@ import httpx
 from fastapi import Cookie, FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, RedirectResponse
 from google_auth_oauthlib.flow import Flow
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from .auth import SESSION_COOKIE, STATE_COOKIE, Session, create_session, verify_session
 from .db import WORKSPACE_ID, connection
 from .google_sync import sync_all_connections, sync_source_by_channel
+from .google_directory import sync_directory_users
 from .secrets import encrypt_secret
 
 app = FastAPI(title="Household Hub API")
+logger = logging.getLogger(__name__)
+GOOGLE_SIGN_IN_SCOPES = [
+    "openid",
+    "https://www.googleapis.com/auth/userinfo.email",
+    "https://www.googleapis.com/auth/userinfo.profile",
+]
 
 
 def current_session(cookie: str | None) -> Session:
@@ -72,7 +80,7 @@ def google_login(response: Response):
     redirect_uri = os.getenv("GOOGLE_AUTH_REDIRECT_URI", "")
     if not redirect_uri:
         raise HTTPException(503, "Google OAuth is not configured.")
-    flow = Flow.from_client_config(google_config(redirect_uri), scopes=["openid", "email", "profile"])
+    flow = Flow.from_client_config(google_config(redirect_uri), scopes=GOOGLE_SIGN_IN_SCOPES)
     flow.redirect_uri = redirect_uri
     url, state = flow.authorization_url(access_type="offline", prompt="select_account")
     redirect = RedirectResponse(url)
@@ -88,13 +96,20 @@ async def google_callback(request: Request, code: str | None = None, state: str 
     if not code:
         raise HTTPException(400, "Missing Google authorization code")
     redirect_uri = os.getenv("GOOGLE_AUTH_REDIRECT_URI", "")
-    flow = Flow.from_client_config(google_config(redirect_uri), scopes=["openid", "email", "profile"], state=state)
+    flow = Flow.from_client_config(google_config(redirect_uri), scopes=GOOGLE_SIGN_IN_SCOPES, state=state)
     flow.redirect_uri = redirect_uri
     try:
         flow.fetch_token(code=code)
-        profile = (await httpx.AsyncClient().get("https://www.googleapis.com/oauth2/v2/userinfo",
-                                                  headers={"Authorization": f"Bearer {flow.credentials.token}"})).json()
+        async with httpx.AsyncClient() as client:
+            profile_response = await client.get(
+                "https://www.googleapis.com/oauth2/v2/userinfo",
+                headers={"Authorization": f"Bearer {flow.credentials.token}"},
+                timeout=15,
+            )
+            profile_response.raise_for_status()
+            profile = profile_response.json()
     except Exception as error:
+        logger.warning("Google sign-in exchange failed: %s: %s", type(error).__name__, str(error))
         raise HTTPException(400, "Google sign-in expired. Please start sign-in again.") from error
     email = (profile.get("email") or "").strip().lower()
     domain = os.getenv("ALLOWED_DOMAIN", "example.com").strip().lower()
@@ -107,12 +122,18 @@ async def google_callback(request: Request, code: str | None = None, state: str 
                VALUES (%s,%s,%s,%s,CASE WHEN %s <> '' AND %s=%s THEN 'admin' ELSE 'user' END)
                ON CONFLICT (email) DO UPDATE SET google_subject=EXCLUDED.google_subject,
                  display_name=EXCLUDED.display_name,
+                 active=true,
                  role=CASE WHEN %s <> '' AND users.email=%s THEN 'admin' ELSE users.role END,
                  last_login_at=now()
                RETURNING id, email, role""",
             (str(uuid.uuid4()), profile["id"], email, (profile.get("name") or email).strip(),
-             admin_email, email, admin_email, admin_email, email),
+             admin_email, email, admin_email,              admin_email, email),
         ).fetchone()
+        conn.execute(
+            """INSERT INTO people(id,workspace_id,name) VALUES(%s,%s,%s)
+               ON CONFLICT(id) DO UPDATE SET name=EXCLUDED.name""",
+            (row[0], WORKSPACE_ID, (profile.get("name") or email).strip()),
+        )
     redirect = RedirectResponse("/dashboard")
     redirect.delete_cookie(STATE_COOKIE, path="/")
     set_session(redirect, Session(str(row[0]), row[1], row[2]))
@@ -209,7 +230,7 @@ def put_markdown(body: MarkdownBody, family_hub_session: Annotated[str | None, C
     return {"content": row[0], "updatedAt": row[1], "canEdit": True}
 
 
-SCHEDULE_TYPES = {"once", "daily", "weekly", "weekly_assignment", "non_school_weekly"}
+SCHEDULE_TYPES = {"once", "daily", "weekly", "weekly_assignment", "weekly_rotation", "non_school_weekly"}
 TASK_STATUSES = {"pending", "completed", "skipped"}
 
 
@@ -220,7 +241,7 @@ def _add_days(value: date, amount: int) -> date:
 def _applies_on(schedule_type: str, due_date: date, created_at: date, weekdays: list[int], template_date: date | None) -> bool:
     if schedule_type == "once":
         return template_date == due_date
-    if schedule_type in {"daily", "weekly_assignment"}:
+    if schedule_type in {"daily", "weekly_assignment", "weekly_rotation"}:
         return True
     if schedule_type == "non_school_weekly":
         return due_date.weekday() in {5, 6}
@@ -230,7 +251,7 @@ def _applies_on(schedule_type: str, due_date: date, created_at: date, weekdays: 
 def _occurrence_index(schedule_type: str, due_date: date, created_at: date, weekdays: list[int]) -> int:
     if schedule_type == "once":
         return 0
-    if schedule_type in {"weekly_assignment", "non_school_weekly"}:
+    if schedule_type in {"weekly_assignment", "weekly_rotation", "non_school_weekly"}:
         return max(0, (due_date - created_at).days // 7)
     index = 0
     current = created_at
@@ -258,6 +279,30 @@ def _ensure_instances(cur, templates: list[dict], start: date, end: date) -> Non
                     (str(uuid.uuid4()), template["id"], current, assigned),
                 )
             current += timedelta(days=1)
+
+
+def _available_people(conn):
+    domain = os.getenv("ALLOWED_DOMAIN", "example.com").strip().lower()
+    conn.execute(
+        """INSERT INTO people(id,workspace_id,name)
+           SELECT u.id,%s,u.display_name FROM users u
+           WHERE lower(split_part(u.email,'@',2))=%s
+           ON CONFLICT(id) DO UPDATE SET name=EXCLUDED.name""",
+        (WORKSPACE_ID, domain),
+    )
+    return conn.execute(
+        """SELECT p.id,p.name FROM people p
+           WHERE p.workspace_id=%s AND
+             (p.name='Everyone' OR EXISTS (
+               SELECT 1 FROM users u
+               WHERE u.id=p.id AND u.active=true AND lower(split_part(u.email,'@',2))=%s))
+           ORDER BY p.name""",
+        (WORKSPACE_ID, domain),
+    ).fetchall()
+
+
+def _ordered_person_ids(owner_id: str | None, rotation_ids: list[str]) -> list[str]:
+    return list(dict.fromkeys(person_id for person_id in [owner_id, *rotation_ids] if person_id))
 
 
 @app.get("/api/tasks")
@@ -300,7 +345,7 @@ def get_tasks(request: Request, family_hub_session: Annotated[str | None, Cookie
                ) history ON true
                WHERE t.workspace_id=%s AND i.due_date >= %s AND i.due_date < %s
                ORDER BY i.due_date,i.status,t.title""", (WORKSPACE_ID, start, end)).fetchall()
-        people = conn.execute("SELECT id,name FROM people WHERE workspace_id=%s ORDER BY name", (WORKSPACE_ID,)).fetchall()
+        people = _available_people(conn)
     tasks = [{"id": str(r[0]), "dueDate": r[1], "status": r[2], "templateId": str(r[3]), "title": r[4],
               "description": r[5], "rewardCents": r[6], "requiredPeople": r[7],
               "assignees": r[8], "history": r[9]} for r in rows]
@@ -312,8 +357,10 @@ class TaskBody(BaseModel):
     description: str | None = None
     scheduleType: str
     dueDate: str | None = None
-    weekdays: list[int] = []
-    assignees: list[str] = []
+    weekdays: list[int] = Field(default_factory=list)
+    ownerId: str | None = None
+    rotationIds: list[str] = Field(default_factory=list)
+    assignees: list[str] = Field(default_factory=list)
     rewardCents: int | None = None
     requiredPeople: int = 1
 
@@ -337,15 +384,24 @@ def create_task(body: TaskBody, family_hub_session: Annotated[str | None, Cookie
     if body.rewardCents is not None and body.rewardCents < 0:
         raise HTTPException(400, "rewardCents must be a non-negative integer")
     with connection() as conn:
-        person_ids = []
-        for name in {item.strip() for item in body.assignees if item.strip()}:
-            row = conn.execute("SELECT id FROM people WHERE workspace_id=%s AND lower(name)=lower(%s) LIMIT 1",
-                               (WORKSPACE_ID, name)).fetchone()
-            if not row:
-                row = (str(uuid.uuid4()),)
-                conn.execute("INSERT INTO people(id,workspace_id,name) VALUES(%s,%s,%s)",
-                             (row[0], WORKSPACE_ID, name))
-            person_ids.append(row[0])
+        if body.ownerId is not None or body.rotationIds:
+            person_ids = _ordered_person_ids(body.ownerId, body.rotationIds)
+            if person_ids:
+                available_ids = {
+                    str(row[0]) for row in _available_people(conn)
+                }
+                if any(person_id not in available_ids for person_id in person_ids):
+                    raise HTTPException(400, "Task owners must be available Google-domain users.")
+        else:
+            person_ids = []
+            for name in body.assignees:
+                name = name.strip()
+                if not name:
+                    continue
+                row = conn.execute("SELECT id FROM people WHERE workspace_id=%s AND lower(name)=lower(%s) LIMIT 1",
+                                   (WORKSPACE_ID, name)).fetchone()
+                if row and row[0] not in person_ids:
+                    person_ids.append(row[0])
         conn.execute(
             """INSERT INTO task_templates(id,workspace_id,title,description,schedule_type,due_date,weekdays,
                assigned_person_ids,reward_cents,required_people) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
@@ -474,6 +530,19 @@ def google_sync(family_hub_session: Annotated[str | None, Cookie()] = None):
     current_session(family_hub_session)
     result = sync_all_connections()
     return JSONResponse(result, status_code=207 if result["errors"] else 200)
+
+
+@app.post("/api/google/users/sync")
+def google_users_sync(family_hub_session: Annotated[str | None, Cookie()] = None):
+    session = current_session(family_hub_session)
+    if session.role != "admin":
+        raise HTTPException(403, "Administrator access required")
+    try:
+        return sync_directory_users()
+    except RuntimeError as error:
+        raise HTTPException(503, str(error)) from error
+    except Exception as error:
+        raise HTTPException(502, "Unable to synchronize Google-domain users.") from error
 
 
 @app.post("/api/google/maintenance")

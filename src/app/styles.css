@@ -4,6 +4,8 @@ body { margin: 0; color: var(--ink); background: var(--bg); font-family: Inter, 
 button, input { font: inherit; }
 button, .button { border: 0; border-radius: 10px; padding: .7rem 1rem; background: var(--accent); color: #fff; cursor: pointer; text-decoration: none; }
 button:disabled { opacity: .6; cursor: wait; }
+.icon-button { display: inline-flex; align-items: center; justify-content: center; min-width: 2.7rem; min-height: 2.7rem; padding: .55rem .7rem; font-size: 1.15rem; line-height: 1; }
+.icon-count { margin-left: .15rem; font-size: .72rem; font-weight: 800; }
 .secondary { background: #e8eefc; color: #1e3a8a; }
 .auth-shell { min-height: 100vh; display: grid; place-items: center; padding: 1.5rem; }
 .app-shell { max-width: 1100px; margin: auto; padding: 2rem 1.25rem 4rem; }
@@ -74,8 +76,25 @@ input { width: 100%; padding: .75rem; border: 1px solid #cbd5e1; border-radius: 
 .markdown-editor textarea { width: 100%; min-height: 260px; resize: vertical; padding: .8rem; border: 1px solid #cbd5e1; border-radius: 10px; font: .9rem/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
 .markdown-editor-actions { display: flex; align-items: center; gap: .75rem; margin-top: .75rem; }
 .task-card { margin-bottom: 1.25rem; }
-.task-form { display: grid; grid-template-columns: 2fr 1fr 1.5fr 1fr 1fr auto; gap: .6rem; margin-bottom: 1rem; }
+.task-form { display: grid; gap: 1rem; margin-bottom: 1rem; padding: 1rem; border: 1px solid var(--line); border-radius: 14px; background: #f8fafc; }
+.task-form-basics { display: grid; grid-template-columns: minmax(0, 2fr) minmax(220px, 1fr); gap: .8rem; }
+.task-form label { margin: 0; }
+.task-form label > input, .task-form label > select { margin-top: .35rem; }
 .task-form select { min-width: 0; padding: .75rem; border: 1px solid #cbd5e1; border-radius: 10px; background: white; }
+.task-assignment-panel { display: grid; gap: .7rem; margin: 0; padding: 1rem; border: 1px solid #dbe3ef; border-radius: 12px; background: white; }
+.task-assignment-panel legend { padding: 0 .4rem; font-weight: 800; }
+.task-assignment-panel > p { margin: -.25rem 0 .15rem; }
+.task-owner-field { max-width: 420px; }
+.task-rotation-field { min-width: 0; }
+.task-rotation-heading { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
+.task-rotation-heading button, .task-rotation-row button { padding: .45rem .6rem; font-size: .85rem; }
+.task-rotation-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto auto; align-items: center; gap: .4rem; margin-top: .45rem; max-width: 620px; }
+.task-rotation-row select { padding: .45rem .55rem; }
+.task-rotation-order { color: var(--muted); font-weight: 700; min-width: 1.3rem; text-align: center; }
+.task-rotation-empty { margin: .45rem 0 0; font-size: .85rem; }
+.task-rotation-field small { display: block; margin-top: .45rem; line-height: 1.35; }
+.task-form-options { display: grid; grid-template-columns: minmax(150px, 220px) minmax(150px, 220px) auto; align-items: end; gap: .8rem; }
+.task-form-submit { min-height: 46px; }
 .create-task-button { white-space: nowrap; }
 .task-tabs { display: flex; gap: .35rem; overflow-x: auto; border-bottom: 1px solid var(--line); margin-bottom: 1rem; }
 .task-tab { display: inline-flex; align-items: center; gap: .4rem; white-space: nowrap; border-radius: 10px 10px 0 0; padding: .65rem .8rem; background: transparent; color: var(--muted); }
@@ -98,5 +117,5 @@ input { width: 100%; padding: .75rem; border: 1px solid #cbd5e1; border-radius: 
 .task-history p { font-size: .85rem; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 .footer-note { color: var(--muted); font-size: .85rem; margin-top: 1rem; }
-@media (max-width: 700px) { .topbar { align-items: flex-start; flex-direction: column; } .actions { justify-content: flex-start; } .event { grid-template-columns: 1fr; gap: .3rem; } .month-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .task-form { grid-template-columns: 1fr; } }
+@media (max-width: 700px) { .topbar { align-items: flex-start; flex-direction: column; } .actions { justify-content: flex-start; } .event { grid-template-columns: 1fr; gap: .3rem; } .month-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .task-form-basics, .task-form-options { grid-template-columns: 1fr; } .task-form-submit { width: 100%; } .task-rotation-row { grid-template-columns: auto minmax(0, 1fr) auto auto; } .task-rotation-row button:last-child { grid-column: 2 / -1; justify-self: start; } }
 @media (max-width: 520px) { .weather-forecast { grid-template-columns: repeat(2, 1fr); } .weather-forecast > div:last-child { display: none; } }

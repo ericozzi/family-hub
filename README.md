@@ -69,6 +69,20 @@ GOOGLE_REDIRECT_URI=https://your-private-hostname/api/google/callback
 GOOGLE_WEBHOOK_URL=https://your-private-hostname/api/google/notifications
 ```
 
+To populate task-owner choices from the Google Workspace directory, configure a
+service account with domain-wide delegation for the Google Admin Directory
+Users read-only scope. Set its JSON credentials and an administrator account
+for delegation:
+
+```text
+GOOGLE_DIRECTORY_SERVICE_ACCOUNT_JSON={"type":"service_account",...}
+GOOGLE_DIRECTORY_ADMIN_EMAIL=admin@your-domain.example
+```
+
+An administrator can then choose **Sync Google users** in the task card.
+Suspended or removed directory users remain in the database for history but
+are excluded from new task assignments.
+
 Register both redirect URIs in the Google Cloud OAuth client. For an existing database, apply `db/005-google-users.sql`,
 `db/006-calendar-sync.sql`, and `db/007-calendar-watch-support.sql`.
 
