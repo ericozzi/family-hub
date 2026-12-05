@@ -16,6 +16,15 @@ services:
       timeout: 5s
       retries: 3
 
+  google-sync-worker:
+    build: .
+    restart: unless-stopped
+    env_file: ${ENV_FILE:-.env}
+    command: ["node", "worker.mjs"]
+    depends_on:
+      app:
+        condition: service_healthy
+
   cloudflared:
     image: cloudflare/cloudflared:latest
     restart: unless-stopped

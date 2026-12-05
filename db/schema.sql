@@ -42,6 +42,14 @@ CREATE TABLE IF NOT EXISTS calendar_sources (
   name TEXT NOT NULL,
   color TEXT,
   visible BOOLEAN NOT NULL DEFAULT true,
+  sync_token TEXT,
+  watch_channel_id TEXT,
+  watch_resource_id TEXT,
+  watch_channel_token TEXT,
+  watch_expiration TIMESTAMPTZ,
+  watch_supported BOOLEAN NOT NULL DEFAULT true,
+  last_synced_at TIMESTAMPTZ,
+  sync_error TEXT,
   UNIQUE (connection_id, provider_calendar_id)
 );
 
@@ -92,6 +100,19 @@ CREATE TABLE IF NOT EXISTS task_instance_assignees (
   person_id UUID NOT NULL REFERENCES people(id) ON DELETE CASCADE,
   signed_up_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   PRIMARY KEY (task_instance_id, person_id)
+);
+
+CREATE TABLE IF NOT EXISTS task_history (
+  id UUID PRIMARY KEY,
+  task_instance_id UUID NOT NULL REFERENCES task_instances(id) ON DELETE CASCADE,
+  action TEXT NOT NULL CHECK (action IN ('status_changed', 'reassigned', 'signed_up', 'withdrew')),
+  actor TEXT,
+  previous_status TEXT,
+  new_status TEXT,
+  previous_assigned_person_id UUID REFERENCES people(id) ON DELETE SET NULL,
+  new_assigned_person_id UUID REFERENCES people(id) ON DELETE SET NULL,
+  person_id UUID REFERENCES people(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 INSERT INTO workspaces (id, name, timezone)

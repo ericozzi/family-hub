@@ -109,7 +109,8 @@ export async function GET(request: Request) {
     `SELECT i.id, i.due_date AS "dueDate", i.status, i.completed_at AS "completedAt",
             t.id AS "templateId", t.title, t.description,
             t.reward_cents AS "rewardCents", t.required_people AS "requiredPeople",
-            COALESCE(participants.assignees, '[]'::json) AS assignees
+            COALESCE(participants.assignees, '[]'::json) AS assignees,
+            COALESCE(history.entries, '[]'::json) AS history
        FROM task_instances i
        JOIN task_templates t ON t.id = i.template_id
        LEFT JOIN LATERAL (
@@ -129,6 +130,21 @@ export async function GET(request: Request) {
               WHERE a.task_instance_id = i.id
            ) participant
        ) participants ON true
+       LEFT JOIN LATERAL (
+         SELECT json_agg(json_build_object(
+           'id', h.id,
+           'action', h.action,
+           'actor', h.actor,
+           'previousStatus', h.previous_status,
+           'newStatus', h.new_status,
+           'previousAssignedPersonId', h.previous_assigned_person_id,
+           'newAssignedPersonId', h.new_assigned_person_id,
+           'personId', h.person_id,
+           'createdAt', h.created_at
+         ) ORDER BY h.created_at DESC) AS entries
+           FROM task_history h
+          WHERE h.task_instance_id = i.id
+       ) history ON true
       WHERE t.workspace_id = $1 AND i.due_date >= $2 AND i.due_date < $3
       ORDER BY i.due_date, i.status, t.title`,
     [WORKSPACE_ID, from, to]

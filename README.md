@@ -66,19 +66,22 @@ GOOGLE_CLIENT_ID=...
 GOOGLE_CLIENT_SECRET=...
 GOOGLE_AUTH_REDIRECT_URI=https://your-private-hostname/api/auth/google/callback
 GOOGLE_REDIRECT_URI=https://your-private-hostname/api/google/callback
+GOOGLE_WEBHOOK_URL=https://your-private-hostname/api/google/notifications
 ```
 
-Register both redirect URIs in the Google Cloud OAuth client. For an existing
-database, apply `db/005-google-users.sql` before signing in.
+Register both redirect URIs in the Google Cloud OAuth client. For an existing database, apply `db/005-google-users.sql`,
+`db/006-calendar-sync.sql`, and `db/007-calendar-watch-support.sql`.
 
 Sign in, choose **Connect Google Calendar**, authorize read-only calendar
 access, then choose **Sync now**. Events are imported into PostgreSQL and
 displayed in the selected day's schedule.
 
-The current synchronization is intentionally a first implementation: it
-imports a rolling date window and supports read-only display. Incremental sync
-tokens, webhook renewal, source-calendar assignment, and two-way editing
-belong to later reliability work.
+Calendar synchronization runs automatically through Google Calendar watch
+notifications and the `google-sync-worker` Compose service. The worker
+renews watch channels, performs incremental syncs, and retries synchronization
+every five minutes as a safety net. `GOOGLE_WEBHOOK_URL` must be a publicly
+reachable HTTPS URL; it defaults to
+`APP_URL/api/google/notifications`.
 
 ## Portainer
 

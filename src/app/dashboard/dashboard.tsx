@@ -32,9 +32,21 @@ type TaskItem = {
   rewardCents: number | null;
   requiredPeople: number;
   assignees: { id: string; name: string; isSignup: boolean }[];
+  history: TaskHistory[];
 };
 
 type Person = { id: string; name: string };
+type TaskHistory = {
+  id: string;
+  action: "status_changed" | "reassigned" | "signed_up" | "withdrew";
+  actor: string | null;
+  previousStatus: string | null;
+  newStatus: string | null;
+  previousAssignedPersonId: string | null;
+  newAssignedPersonId: string | null;
+  personId: string | null;
+  createdAt: string;
+};
 
 function localDateKey(date: Date): string {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
@@ -90,6 +102,7 @@ export default function Dashboard() {
   const [showCalendars, setShowCalendars] = useState(false);
   const [showTaskForm, setShowTaskForm] = useState(false);
   const [activeTaskTab, setActiveTaskTab] = useState("unassigned");
+  const [expandedTask, setExpandedTask] = useState<string | null>(null);
   const [message, setMessage] = useState("");
 
   const range = rangeFor(date, view);
@@ -181,6 +194,19 @@ export default function Dashboard() {
     if (response.ok) await loadTasks();
   }
 
+  async function reassignTask(task: TaskItem, assignedPersonId: string) {
+    const response = await fetch(`/api/tasks/${task.id}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ assignedPersonId: assignedPersonId || null })
+    });
+    if (!response.ok) {
+      setMessage((await response.json()).error ?? "Unable to reassign task.");
+      return;
+    }
+    await loadTasks();
+  }
+
   async function deleteTask(task: TaskItem) {
     if (!window.confirm(`Delete "${task.title}"? This removes the task and its future occurrences.`)) return;
     const response = await fetch(`/api/tasks/${task.id}`, { method: "DELETE" });
@@ -211,13 +237,29 @@ export default function Dashboard() {
     setMessage("Synchronizing Google Calendars...");
     const response = await fetch("/api/google/sync", { method: "POST" });
     const result = await response.json();
-    setMessage(response.ok ? `Synchronized ${result.events} events.` : result.error);
+    setMessage(response.ok
+      ? `Synchronized ${result.events} events across ${result.sources} calendars.`
+      : result.error ?? "Unable to synchronize Google Calendars.");
     await loadCalendars();
     await loadEvents();
   }
 
   useEffect(() => {
     void Promise.all([loadEvents(), loadCalendars(), loadTasks()]);
+  }, [date, view]);
+
+  useEffect(() => {
+    const refreshCalendar = () => {
+      if (document.visibilityState === "visible") {
+        void Promise.all([loadEvents(), loadCalendars()]);
+      }
+    };
+    const interval = window.setInterval(refreshCalendar, 15_000);
+    document.addEventListener("visibilitychange", refreshCalendar);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", refreshCalendar);
+    };
   }, [date, view]);
 
   function moveDate(amount: number) {
@@ -265,12 +307,36 @@ export default function Dashboard() {
   }, [tasks, people, activeTaskTab, taskTabs]);
 
   function renderTask(task: TaskItem) {
+    const personName = (personId: string | null) =>
+      personId ? people.find((person) => person.id === personId)?.name ?? "Unknown person" : "Unassigned";
+    const historyLabel = (entry: TaskHistory) => {
+      if (entry.action === "status_changed") {
+        return `Status changed from ${entry.previousStatus} to ${entry.newStatus}`;
+      }
+      if (entry.action === "reassigned") {
+        return `Reassigned from ${personName(entry.previousAssignedPersonId)} to ${personName(entry.newAssignedPersonId)}`;
+      }
+      return `${entry.action === "signed_up" ? "Signed up" : "Withdrew"} ${personName(entry.personId)}`;
+    };
     return <article className={`task-item ${task.status}`} key={task.id}>
       <button className="task-check secondary" aria-label={`Complete ${task.title}`} onClick={() => void updateTask(task, task.status === "completed" ? "pending" : "completed")}>{task.status === "completed" ? "✓" : "○"}</button>
       <div>
         <strong>{task.title}</strong>
         <p className="muted">{task.assignees.length ? task.assignees.map((person) => person.name).join(", ") : "No one signed up"}{task.description ? ` · ${task.description}` : ""}</p>
         <p className="muted">{task.assignees.length} of {task.requiredPeople} people{task.rewardCents !== null ? ` · $${(task.rewardCents / 100).toFixed(2)} reward` : ""}</p>
+        <div className="task-reassign">
+          <label>
+            <span className="sr-only">Reassign {task.title}</span>
+            <select
+              aria-label={`Reassign ${task.title}`}
+              value={task.assignees.find((person) => !person.isSignup)?.id ?? ""}
+              onChange={(event) => void reassignTask(task, event.target.value)}
+            >
+              <option value="">Unassigned</option>
+              {people.map((person) => <option value={person.id} key={person.id}>{person.name}</option>)}
+            </select>
+          </label>
+        </div>
         {people.length > 0 && <div className="task-signup">
           {task.assignees.length < task.requiredPeople && people.map((person) => task.assignees.some((assignee) => assignee.id === person.id) ? null :
             <button type="button" className="secondary" key={`signup-${person.id}`} onClick={() => void signup(task, person.id)}>Sign up {person.name}</button>)}
@@ -279,8 +345,18 @@ export default function Dashboard() {
       </div>
       <div className="task-actions">
         {task.status !== "completed" && <button className="task-skip secondary" onClick={() => void updateTask(task, "skipped")}>Skip</button>}
+        <button className="secondary" onClick={() => setExpandedTask((current) => current === task.id ? null : task.id)}>
+          {expandedTask === task.id ? "Hide history" : `History${task.history.length ? ` (${task.history.length})` : ""}`}
+        </button>
         <button className="task-delete secondary" onClick={() => void deleteTask(task)}>Delete</button>
       </div>
+      {expandedTask === task.id && <div className="task-history">
+        {task.history.length === 0 ? <p className="muted">No changes recorded yet.</p> :
+          task.history.map((entry) => <p key={entry.id}>
+            <strong>{historyLabel(entry)}</strong>
+            <span className="muted"> · {new Date(entry.createdAt).toLocaleString()}{entry.actor ? ` by ${entry.actor}` : ""}</span>
+          </p>)}
+      </div>}
     </article>;
   }
 
