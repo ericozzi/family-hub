@@ -2,6 +2,9 @@ import os
 import re
 import uuid
 import logging
+import random
+import smtplib
+from email.message import EmailMessage
 from datetime import date, datetime, timedelta
 from typing import Annotated
 from urllib.parse import urlencode
@@ -15,7 +18,7 @@ from pydantic import BaseModel, Field
 from .auth import SESSION_COOKIE, STATE_COOKIE, Session, create_session, verify_session
 from .db import WORKSPACE_ID, connection
 from .google_sync import sync_all_connections, sync_source_by_channel
-from .google_directory import sync_directory_users
+from .google_directory import is_group_member, sync_directory_users
 from .secrets import encrypt_secret
 
 app = FastAPI(title="Household Hub API")
@@ -115,6 +118,15 @@ async def google_callback(request: Request, code: str | None = None, state: str 
     domain = os.getenv("ALLOWED_DOMAIN", "example.com").strip().lower()
     if not email or profile.get("verified_email") is not True or not email.endswith(f"@{domain}"):
         raise HTTPException(403, f"Only verified Google accounts from {domain} may access Household Hub.")
+    try:
+        allowed = is_group_member(email)
+    except RuntimeError as error:
+        raise HTTPException(503, str(error)) from error
+    except Exception as error:
+        logger.warning("Google group membership lookup failed: %s: %s", type(error).__name__, str(error))
+        raise HTTPException(503, "Unable to verify Household Hub group membership.") from error
+    if not allowed:
+        raise HTTPException(403, "Only members of the household access group may access Household Hub.")
     admin_email = os.getenv("ADMIN_EMAIL", "").strip().lower()
     with connection() as conn:
         row = conn.execute(
@@ -122,7 +134,7 @@ async def google_callback(request: Request, code: str | None = None, state: str 
                VALUES (%s,%s,%s,%s,CASE WHEN %s <> '' AND %s=%s THEN 'admin' ELSE 'user' END)
                ON CONFLICT (email) DO UPDATE SET google_subject=EXCLUDED.google_subject,
                  display_name=EXCLUDED.display_name,
-                 active=true,
+                 active=true,group_member=true,
                  role=CASE WHEN %s <> '' AND users.email=%s THEN 'admin' ELSE users.role END,
                  last_login_at=now()
                RETURNING id, email, role""",
@@ -230,6 +242,162 @@ def put_markdown(body: MarkdownBody, family_hub_session: Annotated[str | None, C
     return {"content": row[0], "updatedAt": row[1], "canEdit": True}
 
 
+def _secret_santa_assignment(participant_ids: list[str], forbidden: dict[str, set[str]]) -> dict[str, str]:
+    assignment: dict[str, str] = {}
+
+    def assign(index: int, available: list[str]) -> bool:
+        if index == len(participant_ids):
+            return True
+        giver = participant_ids[index]
+        candidates = [
+            recipient for recipient in available
+            if recipient != giver and recipient not in forbidden.get(giver, set())
+        ]
+        random.shuffle(candidates)
+        for recipient in candidates:
+            assignment[giver] = recipient
+            if assign(index + 1, [value for value in available if value != recipient]):
+                return True
+        assignment.pop(giver, None)
+        return False
+
+    if not assign(0, participant_ids.copy()):
+        raise ValueError("No valid Secret Santa assignment is available for these participants.")
+    return assignment
+
+
+@app.get("/api/secret-santa")
+def get_secret_santa(family_hub_session: Annotated[str | None, Cookie()] = None):
+    current_session(family_hub_session)
+    with connection() as conn:
+        participants = conn.execute(
+            """SELECT u.id,u.display_name
+               FROM users u
+               WHERE u.active=true AND u.group_member=true
+               ORDER BY u.display_name"""
+        ).fetchall()
+        rounds = conn.execute(
+            """SELECT r.id,r.created_at,COUNT(a.giver_id)
+               FROM secret_santa_rounds r
+               LEFT JOIN secret_santa_assignments a ON a.round_id=r.id
+               WHERE r.workspace_id=%s AND r.status='sent'
+               GROUP BY r.id
+               ORDER BY r.created_at DESC
+               LIMIT 10""",
+            (WORKSPACE_ID,),
+        ).fetchall()
+    return {
+        "participants": [{"id": str(row[0]), "name": row[1]} for row in participants],
+        "rounds": [
+            {"id": str(row[0]), "createdAt": row[1], "participantCount": row[2]}
+            for row in rounds
+        ],
+    }
+
+
+class SecretSantaDrawBody(BaseModel):
+    participantIds: list[str] = Field(default_factory=list)
+    message: str = Field(default="", max_length=5_000)
+
+
+def _secret_santa_email_body(assignment: dict[str, str], user_message: str) -> str:
+    body = f"You are Secret Santa for {assignment['recipient_name']}."
+    if user_message:
+        body += f"\n\n{user_message}"
+    return body
+
+
+def _send_secret_santa_emails(assignments: list[dict[str, str]], user_message: str) -> None:
+    host = os.getenv("EMAIL_RELAY_HOST", "mail-relay").strip()
+    port = int(os.getenv("EMAIL_RELAY_PORT", "2525"))
+    sender = (os.getenv("EMAIL_RELAY_FROM") or os.getenv("RELAY_SMTP_USERNAME") or "").strip()
+    if not sender:
+        raise RuntimeError("EMAIL_RELAY_FROM or RELAY_SMTP_USERNAME must be configured.")
+    with smtplib.SMTP(host, port, timeout=30) as client:
+        for assignment in assignments:
+            message = EmailMessage()
+            message["Subject"] = "Household Hub Secret Santa"
+            message["From"] = sender
+            message["To"] = assignment["email"]
+            message.set_content(_secret_santa_email_body(assignment, user_message))
+            client.send_message(message, from_addr=sender, to_addrs=[assignment["email"]])
+
+
+@app.post("/api/secret-santa", status_code=201)
+def draw_secret_santa(body: SecretSantaDrawBody,
+                      family_hub_session: Annotated[str | None, Cookie()] = None):
+    session = current_session(family_hub_session)
+    if len(body.participantIds) < 2:
+        raise HTTPException(400, "Select at least two participants.")
+    try:
+        participant_ids = list(dict.fromkeys(str(uuid.UUID(value)) for value in body.participantIds))
+    except ValueError as error:
+        raise HTTPException(400, "Participant IDs must be valid UUIDs.") from error
+    if len(participant_ids) < 2:
+        raise HTTPException(400, "Select at least two different participants.")
+
+    placeholders = ",".join(["%s"] * len(participant_ids))
+    with connection() as conn:
+        rows = conn.execute(
+            f"""SELECT u.id,u.display_name,u.email
+                FROM users u
+                WHERE u.id IN ({placeholders})
+                  AND u.active=true AND u.group_member=true""",
+            participant_ids,
+        ).fetchall()
+        if len(rows) != len(participant_ids):
+            raise HTTPException(400, "All participants must be active members of the household access group.")
+        people = {str(row[0]): {"name": row[1], "email": row[2]} for row in rows}
+        ordered_ids = [participant_id for participant_id in participant_ids if participant_id in people]
+        historical_rows = conn.execute(
+            """SELECT a.giver_id,a.recipient_id
+               FROM secret_santa_assignments a
+               JOIN secret_santa_rounds r ON r.id=a.round_id
+               WHERE r.workspace_id=%s AND r.status='sent'
+                 AND r.id IN (
+                   SELECT id FROM secret_santa_rounds
+                   WHERE workspace_id=%s AND status='sent'
+                   ORDER BY created_at DESC LIMIT 2
+                 )""",
+            (WORKSPACE_ID, WORKSPACE_ID),
+        ).fetchall()
+        forbidden: dict[str, set[str]] = {}
+        for giver_id, recipient_id in historical_rows:
+            giver, recipient = str(giver_id), str(recipient_id)
+            if giver in people and recipient in people:
+                forbidden.setdefault(giver, set()).add(recipient)
+        try:
+            assignment = _secret_santa_assignment(ordered_ids, forbidden)
+        except ValueError as error:
+            raise HTTPException(409, str(error)) from error
+        round_id = str(uuid.uuid4())
+        conn.execute(
+            "INSERT INTO secret_santa_rounds(id,workspace_id,created_by,status) VALUES(%s,%s,%s,'sending')",
+            (round_id, WORKSPACE_ID, session.user_id),
+        )
+        with conn.cursor() as cur:
+            cur.executemany(
+                "INSERT INTO secret_santa_assignments(round_id,giver_id,recipient_id) VALUES(%s,%s,%s)",
+                [(round_id, giver, recipient) for giver, recipient in assignment.items()],
+            )
+
+    emails = [
+        {"giver_name": people[giver]["name"], "recipient_name": people[recipient]["name"],
+         "email": people[giver]["email"]}
+        for giver, recipient in assignment.items()
+    ]
+    try:
+        _send_secret_santa_emails(emails, body.message.strip())
+    except (OSError, smtplib.SMTPException, RuntimeError) as error:
+        logger.exception("Secret Santa email delivery failed")
+        with connection() as conn:
+            conn.execute("UPDATE secret_santa_rounds SET status='failed',error=%s WHERE id=%s", (str(error), round_id))
+        raise HTTPException(502, "The Secret Santa assignments were created, but email delivery failed.") from error
+    with connection() as conn:
+        conn.execute("UPDATE secret_santa_rounds SET status='sent' WHERE id=%s", (round_id,))
+    return {"ok": True, "roundId": round_id, "participantCount": len(assignment)}
+
+
 SCHEDULE_TYPES = {"once", "daily", "weekly", "weekly_assignment", "weekly_rotation", "non_school_weekly"}
 TASK_STATUSES = {"pending", "completed", "skipped"}
 
@@ -293,9 +461,10 @@ def _available_people(conn):
     return conn.execute(
         """SELECT p.id,p.name FROM people p
            WHERE p.workspace_id=%s AND
-             (p.name='Everyone' OR EXISTS (
+             EXISTS (
                SELECT 1 FROM users u
-               WHERE u.id=p.id AND u.active=true AND lower(split_part(u.email,'@',2))=%s))
+               WHERE u.id=p.id AND u.active=true AND u.group_member=true
+                 AND lower(split_part(u.email,'@',2))=%s)
            ORDER BY p.name""",
         (WORKSPACE_ID, domain),
     ).fetchall()
@@ -391,7 +560,7 @@ def create_task(body: TaskBody, family_hub_session: Annotated[str | None, Cookie
                     str(row[0]) for row in _available_people(conn)
                 }
                 if any(person_id not in available_ids for person_id in person_ids):
-                    raise HTTPException(400, "Task owners must be available Google-domain users.")
+                    raise HTTPException(400, "Task owners must be active members of the household access group.")
         else:
             person_ids = []
             for name in body.assignees:

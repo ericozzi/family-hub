@@ -48,6 +48,22 @@ services:
       api:
         condition: service_healthy
 
+  mail-relay:
+    build:
+      context: .
+      dockerfile: relay/Dockerfile
+    restart: unless-stopped
+    env_file: ${ENV_FILE:-.env}
+    expose:
+      - "2525"
+    volumes:
+      - mail-relay-queue:/var/spool/postfix
+    healthcheck:
+      test: ["CMD-SHELL", "postfix status"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
   cloudflared:
     image: cloudflare/cloudflared:latest
     restart: unless-stopped
@@ -70,6 +86,8 @@ services:
       - ./db/009-markdown-document.sql:/docker-entrypoint-initdb.d/009-markdown-document.sql:ro
       - ./db/010-google-directory-users.sql:/docker-entrypoint-initdb.d/010-google-directory-users.sql:ro
       - ./db/011-weekly-rotation.sql:/docker-entrypoint-initdb.d/011-weekly-rotation.sql:ro
+      - ./db/012-google-group-access.sql:/docker-entrypoint-initdb.d/012-google-group-access.sql:ro
+      - ./db/013-secret-santa.sql:/docker-entrypoint-initdb.d/013-secret-santa.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U familyhub -d familyhub"]
       interval: 10s
@@ -77,4 +95,5 @@ services:
       retries: 5
 
 volumes:
+  mail-relay-queue:
   postgres-data:

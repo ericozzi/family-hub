@@ -77,11 +77,15 @@ for delegation:
 ```text
 GOOGLE_DIRECTORY_SERVICE_ACCOUNT_JSON={"type":"service_account",...}
 GOOGLE_DIRECTORY_ADMIN_EMAIL=admin@your-domain.example
+GOOGLE_ACCESS_GROUP=household@your-domain.example
 ```
 
 An administrator can then choose **Sync Google users** in the task card.
-Suspended or removed directory users remain in the database for history but
-are excluded from new task assignments.
+Only active members of `GOOGLE_ACCESS_GROUP` can sign in or be assigned new
+tasks. Suspended, removed, or non-member directory users remain in the
+database for history but are excluded from access and new task assignments.
+The delegated service account must also be authorized for
+`https://www.googleapis.com/auth/admin.directory.group.member.readonly`.
 
 Register both redirect URIs in the Google Cloud OAuth client. For an existing database, apply `db/005-google-users.sql`,
 `db/006-calendar-sync.sql`, and `db/007-calendar-watch-support.sql`.
@@ -96,6 +100,38 @@ renews watch channels, performs incremental syncs, and retries synchronization
 every five minutes as a safety net. `GOOGLE_WEBHOOK_URL` must be a publicly
 reachable HTTPS URL; it defaults to
 `APP_URL/api/google/notifications`.
+
+## Email relay
+
+The private Postfix-based `mail-relay` Compose service accepts SMTP connections
+from other Compose services at `mail-relay:2525` and forwards messages to
+Google over authenticated STARTTLS. It keeps a persistent delivery queue,
+does not publish an SMTP port to the host or internet, and can deliver to both
+Google Workspace and external recipients.
+
+Configure a Google Workspace mailbox and an app password in `.env`:
+
+```text
+RELAY_SMTP_HOST=smtp.gmail.com
+RELAY_SMTP_PORT=587
+RELAY_SMTP_USERNAME=notifications@your-domain.example
+RELAY_SMTP_PASSWORD=your-16-character-app-password
+```
+
+The mailbox must have two-step verification enabled before an app password can
+be created. Internal services should connect to `EMAIL_RELAY_HOST` and
+`EMAIL_RELAY_PORT`; the relay handles Google authentication and STARTTLS.
+
+## Secret Santa
+
+The dashboard includes a Secret Santa mini-app. Select the active household
+members who should participate and choose the mail icon to draw assignments.
+Each participant receives only their own assignment through the internal
+Postfix relay. The app prevents self-assignments and avoids assignments from
+the two most recent completed draws when a valid arrangement exists.
+
+Enter an optional message in the app; it is included in every assignment
+email. The Secret Santa database migration is `db/013-secret-santa.sql`.
 
 ## Portainer
 

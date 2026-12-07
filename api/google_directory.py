@@ -7,7 +7,10 @@ from googleapiclient.discovery import build
 
 from .db import WORKSPACE_ID, connection
 
-DIRECTORY_SCOPE = "https://www.googleapis.com/auth/admin.directory.user.readonly"
+DIRECTORY_SCOPES = [
+    "https://www.googleapis.com/auth/admin.directory.user.readonly",
+    "https://www.googleapis.com/auth/admin.directory.group.member.readonly",
+]
 
 
 def _credentials():
@@ -24,14 +27,48 @@ def _credentials():
         raise RuntimeError("GOOGLE_DIRECTORY_SERVICE_ACCOUNT_JSON must be valid JSON.") from error
     return service_account.Credentials.from_service_account_info(
         service_account_info,
-        scopes=[DIRECTORY_SCOPE],
+        scopes=DIRECTORY_SCOPES,
         subject=admin_email,
     )
 
 
+def _directory_service():
+    return build("admin", "directory_v1", credentials=_credentials(), cache_discovery=False)
+
+
+def _group_member_emails(service, group_email: str) -> set[str]:
+    members: set[str] = set()
+    page_token = None
+    while True:
+        result = service.members().list(
+            groupKey=group_email,
+            maxResults=200,
+            pageToken=page_token,
+            fields="nextPageToken,members(email,type,status)",
+        ).execute()
+        for member in result.get("members", []):
+            email = (member.get("email") or "").strip().lower()
+            if email and member.get("type") == "USER" and member.get("status", "ACTIVE") == "ACTIVE":
+                members.add(email)
+        page_token = result.get("nextPageToken")
+        if not page_token:
+            return members
+
+
+def is_group_member(email: str) -> bool:
+    group_email = os.getenv("GOOGLE_ACCESS_GROUP", "").strip().lower()
+    if not group_email:
+        raise RuntimeError("Google group access requires GOOGLE_ACCESS_GROUP.")
+    return email.strip().lower() in _group_member_emails(_directory_service(), group_email)
+
+
 def sync_directory_users() -> dict[str, int]:
     domain = os.getenv("ALLOWED_DOMAIN", "example.com").strip().lower()
-    service = build("admin", "directory_v1", credentials=_credentials(), cache_discovery=False)
+    group_email = os.getenv("GOOGLE_ACCESS_GROUP", "").strip().lower()
+    if not group_email:
+        raise RuntimeError("Google group access requires GOOGLE_ACCESS_GROUP.")
+    service = _directory_service()
+    group_members = _group_member_emails(service, group_email)
     users: list[dict] = []
     page_token = None
     while True:
@@ -51,6 +88,7 @@ def sync_directory_users() -> dict[str, int]:
     active_subjects: list[str] = []
     active_count = 0
     suspended_count = 0
+    group_member_count = 0
     with connection() as conn:
         for directory_user in users:
             email = (directory_user.get("primaryEmail") or "").strip().lower()
@@ -59,11 +97,14 @@ def sync_directory_users() -> dict[str, int]:
                 continue
             name = ((directory_user.get("name") or {}).get("fullName") or email).strip()
             active = not directory_user.get("suspended", False) and not directory_user.get("archived", False)
+            group_member = email in group_members
             active_subjects.append(subject)
             if active:
                 active_count += 1
             else:
                 suspended_count += 1
+            if group_member:
+                group_member_count += 1
             row = conn.execute(
                 "SELECT id FROM users WHERE google_subject=%s OR email=%s ORDER BY email LIMIT 1",
                 (subject, email),
@@ -71,16 +112,16 @@ def sync_directory_users() -> dict[str, int]:
             user_id = row[0] if row else str(uuid.uuid4())
             if row:
                 conn.execute(
-                    """UPDATE users SET google_subject=%s,email=%s,display_name=%s,active=%s,
+                    """UPDATE users SET google_subject=%s,email=%s,display_name=%s,active=%s,group_member=%s,
                        role=CASE WHEN lower(email)=%s THEN 'admin' ELSE role END
                        WHERE id=%s""",
-                    (subject, email, name, active, os.getenv("ADMIN_EMAIL", "").strip().lower(), user_id),
+                    (subject, email, name, active, group_member, os.getenv("ADMIN_EMAIL", "").strip().lower(), user_id),
                 )
             else:
                 conn.execute(
-                    """INSERT INTO users(id,google_subject,email,display_name,role,active)
-                       VALUES(%s,%s,%s,%s,CASE WHEN lower(%s)=lower(%s) THEN 'admin' ELSE 'user' END,%s)""",
-                    (user_id, subject, email, name, email, os.getenv("ADMIN_EMAIL", ""), active),
+                    """INSERT INTO users(id,google_subject,email,display_name,role,active,group_member)
+                       VALUES(%s,%s,%s,%s,CASE WHEN lower(%s)=lower(%s) THEN 'admin' ELSE 'user' END,%s,%s)""",
+                    (user_id, subject, email, name, email, os.getenv("ADMIN_EMAIL", ""), active, group_member),
                 )
             conn.execute(
                 """INSERT INTO people(id,workspace_id,name) VALUES(%s,%s,%s)
@@ -89,13 +130,13 @@ def sync_directory_users() -> dict[str, int]:
             )
         if active_subjects:
             conn.execute(
-                """UPDATE users SET active=false
+                """UPDATE users SET active=false,group_member=false
                    WHERE lower(split_part(email,'@',2))=%s AND NOT (google_subject=ANY(%s))""",
                 (domain, active_subjects),
             )
         else:
             conn.execute(
-                "UPDATE users SET active=false WHERE lower(split_part(email,'@',2))=%s",
+                "UPDATE users SET active=false,group_member=false WHERE lower(split_part(email,'@',2))=%s",
                 (domain,),
             )
-    return {"users": len(users), "active": active_count, "inactive": suspended_count}
+    return {"users": len(users), "active": active_count, "inactive": suspended_count, "groupMembers": group_member_count}

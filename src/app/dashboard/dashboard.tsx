@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import MarkdownMiniApp from "./markdown-mini-app";
+import SecretSantaMiniApp from "./secret-santa-mini-app";
 
 type UserRole = "admin" | "user";
 
@@ -122,6 +123,7 @@ export default function Dashboard({ role }: { role: UserRole }) {
   const [weather, setWeather] = useState<Weather | null>(null);
   const [weatherStatus, setWeatherStatus] = useState("Finding your location...");
   const [syncingUsers, setSyncingUsers] = useState(false);
+  const [showSecretSanta, setShowSecretSanta] = useState(false);
 
   const range = rangeFor(date, view);
   const visibleDays = daysBetween(range.from, range.to);
@@ -328,6 +330,19 @@ export default function Dashboard({ role }: { role: UserRole }) {
   }, []);
 
   useEffect(() => {
+    if (!showSecretSanta) return;
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setShowSecretSanta(false);
+    };
+    document.addEventListener("keydown", closeOnEscape);
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.removeEventListener("keydown", closeOnEscape);
+      document.body.style.overflow = "";
+    };
+  }, [showSecretSanta]);
+
+  useEffect(() => {
     const refreshCalendar = () => {
       if (document.visibilityState === "visible") {
         void Promise.all([loadEvents(), loadCalendars()]);
@@ -473,6 +488,31 @@ export default function Dashboard({ role }: { role: UserRole }) {
         <div><p className="eyebrow">Household Hub</p><h1>Calendar</h1></div>
         <form action="/api/auth/logout" method="post"><button className="secondary icon-button" aria-label="Sign out" title="Sign out">⎋</button></form>
       </header>
+      <nav className="app-bar" aria-label="Mini apps">
+        <span className="app-bar-label">Apps</span>
+        <button
+          type="button"
+          className="app-launcher"
+          aria-expanded={showSecretSanta}
+          aria-controls="secret-santa-dialog"
+          onClick={() => setShowSecretSanta(true)}
+        >
+          <span aria-hidden="true">✉</span>
+          <span>Secret Santa</span>
+        </button>
+      </nav>
+      {showSecretSanta && <div className="mini-app-overlay" onMouseDown={() => setShowSecretSanta(false)}>
+        <div
+          id="secret-santa-dialog"
+          className="mini-app-dialog"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="secret-santa-dialog-title"
+          onMouseDown={(event) => event.stopPropagation()}
+        >
+          <SecretSantaMiniApp onClose={() => setShowSecretSanta(false)} />
+        </div>
+      </div>}
       {message && <p className="notice">{message}</p>}
       {renderWeather()}
       <MarkdownMiniApp role={role} />
