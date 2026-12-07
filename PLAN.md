@@ -551,9 +551,11 @@ implemented.
 - [x] Build normalized event storage and incremental synchronization, including
   Google push notifications, watch-channel renewal, and a polling safety net.
 - [x] Add daily, weekly, monthly, and agenda views.
-- [x] Move calendar navigation, view selection, visibility, synchronization,
-  and connection controls into the calendar mini-app.
-- [x] Add the local forecast mini-app with browser geolocation support.
+- [x] Move shared date navigation and view selection to the top of the grouped
+  calendar/tasks section; keep calendar visibility and connection controls with
+  the calendar display and administrative synchronization actions.
+- [x] Add a browser-geolocation weather summary with city reverse geocoding and
+  a detailed forecast popup.
 - [~] Add person/group filtering and calendar colors. Calendar visibility and
   source colors exist; person/group filtering remains.
 
@@ -561,11 +563,17 @@ implemented.
 
 - [x] Add task templates and instances.
 - [x] Implement recurrence and assignment rotation.
-- [~] Add completion, skip, reassign, and history. Completion, skip, and
-  multi-person sign-up exist; history and dedicated reassign UI remain.
+- [x] Add completion, skip, reassign, and history.
 - [x] Add chore dashboard widget.
-- [x] Add optional dollar rewards, participant limits, task deletion, and
-  person-based task tabs.
+- [x] Add optional dollar rewards, participant limits, task deletion, and an
+  assignee-grouped task grid.
+- [x] Add task due-time presets and calendar-picked due dates.
+- [x] Add current-user task completion controls, administrator completion of
+  other users' tasks, and per-occurrence completion indicators.
+- [x] Add task visibility and status filters, including administrator defaults
+  and mobile-friendly filter controls.
+- [x] Add administrator preview mode for selecting a household user without
+  changing the active session.
 
 ### Phase 4: Shared lists
 
@@ -632,11 +640,25 @@ features until this workflow is reliable for the household.
 The following work was completed during implementation but was not part of the
 original roadmap:
 
-- [x] Add and deploy a local forecast mini-app.
+- [x] Add and deploy weather support with a header summary, city lookup, and
+  detailed forecast popup.
 - [x] Add the shared Markdown notes mini-app, persistent document storage, and
   administrator-only editing.
-- [x] Move calendar controls into the calendar mini-app and show the Google
-  Calendar connection action only when no calendars are connected.
+- [x] Add an app launcher popup for mini-apps and an administrator panel for
+  user and calendar synchronization.
+- [x] Group calendar controls, Household tasks, and calendar events into one
+  outlined schedule section, with the Calendar heading and selector above the
+  event display.
+- [x] Show the Google Calendar connection action only when no calendars are
+  connected.
+- [x] Rename the product to Family Hub and remove the redundant dashboard
+  Calendar title.
+- [x] Add Material 3 styling, Google Material Symbols iconography, persistent
+  light/dark themes, and dark-mode control fixes.
+- [x] Apply the saved light/dark theme consistently across all routes, including
+  login, preview, and task details.
+- [x] Add responsive task-grid behavior with collapsible assignee groups,
+  horizontal overflow handling, and grid-only task presentation.
 - [x] Remove obsolete dashboard labels and standardize the remaining mini-app
   presentation.
 - [x] Replace private-domain and family-specific references with generic

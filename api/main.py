@@ -23,6 +23,7 @@ from .secrets import encrypt_secret
 
 app = FastAPI(title="Family Hub API")
 logger = logging.getLogger(__name__)
+TASK_DUE_BY_PRESETS = {"morning", "noon", "afternoon", "dinner", "bedtime"}
 GOOGLE_SIGN_IN_SCOPES = [
     "openid",
     "https://www.googleapis.com/auth/userinfo.email",
@@ -69,6 +70,16 @@ def auth_session(family_hub_session: Annotated[str | None, Cookie()] = None):
     session = verify_session(family_hub_session)
     return {"authenticated": bool(session), "email": session.email if session else None,
             "role": session.role if session else None}
+
+
+@app.get("/api/preview/users")
+def preview_users(family_hub_session: Annotated[str | None, Cookie()] = None):
+    session = current_session(family_hub_session)
+    if session.role != "admin":
+        raise HTTPException(403, "Administrator access required")
+    with connection() as conn:
+        rows = _available_people(conn)
+    return {"users": [{"id": str(row[0]), "name": row[1]} for row in rows]}
 
 
 @app.post("/api/auth/logout")
@@ -406,25 +417,37 @@ def _add_days(value: date, amount: int) -> date:
     return value + timedelta(days=amount)
 
 
+def _sunday_index(value: date) -> int:
+    return (value.weekday() + 1) % 7
+
+
 def _applies_on(schedule_type: str, due_date: date, created_at: date, weekdays: list[int], template_date: date | None) -> bool:
     if schedule_type == "once":
         return template_date == due_date
-    if schedule_type in {"daily", "weekly_assignment", "weekly_rotation"}:
+    if schedule_type in {"daily", "weekly_assignment"}:
         return True
+    if schedule_type == "weekly_rotation":
+        return not weekdays or _sunday_index(due_date) in weekdays
     if schedule_type == "non_school_weekly":
-        return due_date.weekday() in {5, 6}
-    return due_date.weekday() in weekdays
+        return _sunday_index(due_date) in {0, 6}
+    return _sunday_index(due_date) in weekdays
 
 
-def _occurrence_index(schedule_type: str, due_date: date, created_at: date, weekdays: list[int]) -> int:
+def _occurrence_index(schedule_type: str, due_date: date, created_at: date, weekdays: list[int],
+                      rotate_on: int | None = None) -> int:
     if schedule_type == "once":
         return 0
-    if schedule_type in {"weekly_assignment", "weekly_rotation", "non_school_weekly"}:
+    if schedule_type == "weekly_rotation":
+        anchor = created_at
+        if rotate_on is not None:
+            anchor += timedelta(days=(rotate_on - _sunday_index(created_at)) % 7)
+        return max(0, (due_date - anchor).days // 7)
+    if schedule_type in {"weekly_assignment", "non_school_weekly"}:
         return max(0, (due_date - created_at).days // 7)
     index = 0
     current = created_at
     while current <= due_date:
-        if schedule_type == "daily" or current.weekday() in weekdays:
+        if schedule_type == "daily" or _sunday_index(current) in weekdays:
             if current == due_date:
                 return index
             index += 1
@@ -439,7 +462,9 @@ def _ensure_instances(cur, templates: list[dict], start: date, end: date) -> Non
         while current < end:
             if _applies_on(template["schedule_type"], current, created, template["weekdays"], template["due_date"]):
                 assignees = template["assigned_person_ids"] or []
-                index = _occurrence_index(template["schedule_type"], current, created, template["weekdays"])
+                index = _occurrence_index(
+                    template["schedule_type"], current, created, template["weekdays"], template.get("rotate_on")
+                )
                 assigned = assignees[index % len(assignees)] if assignees else None
                 cur.execute(
                     """INSERT INTO task_instances(id,template_id,due_date,assigned_person_id)
@@ -474,9 +499,29 @@ def _ordered_person_ids(owner_id: str | None, rotation_ids: list[str]) -> list[s
     return list(dict.fromkeys(person_id for person_id in [owner_id, *rotation_ids] if person_id))
 
 
+def _validate_due_by(value: str | None) -> None:
+    if value is None:
+        return
+    if value in TASK_DUE_BY_PRESETS:
+        return
+    try:
+        date.fromisoformat(value)
+    except ValueError as error:
+        raise HTTPException(400, "Invalid dueBy value") from error
+
+
 @app.get("/api/tasks")
 def get_tasks(request: Request, family_hub_session: Annotated[str | None, Cookie()] = None):
-    current_session(family_hub_session)
+    session = current_session(family_hub_session)
+    preview_user_id = request.query_params.get("previewUserId")
+    effective_user_id = session.user_id
+    if preview_user_id:
+        if session.role != "admin":
+            raise HTTPException(403, "Administrator access required")
+        with connection() as conn:
+            if not conn.execute("SELECT 1 FROM people WHERE id=%s AND workspace_id=%s", (preview_user_id, WORKSPACE_ID)).fetchone():
+                raise HTTPException(400, "Preview user not found")
+        effective_user_id = preview_user_id
     start_text, end_text = request.query_params.get("from"), request.query_params.get("to")
     try:
         start, end = date.fromisoformat(start_text or ""), date.fromisoformat(end_text or "")
@@ -487,14 +532,15 @@ def get_tasks(request: Request, family_hub_session: Annotated[str | None, Cookie
     with connection() as conn:
         templates = conn.execute(
             """SELECT id,title,description,schedule_type,due_date,weekdays,assigned_person_ids,
-                      created_at,reward_cents,required_people
+                      created_at,reward_cents,required_people,due_by,rotate_on
                FROM task_templates WHERE workspace_id=%s AND active=true""", (WORKSPACE_ID,)).fetchall()
         template_keys = ("id", "title", "description", "schedule_type", "due_date", "weekdays",
-                         "assigned_person_ids", "created_at", "reward_cents", "required_people")
+                         "assigned_person_ids", "created_at", "reward_cents", "required_people", "due_by", "rotate_on")
         template_rows = [dict(zip(template_keys, row)) for row in templates]
         _ensure_instances(conn.cursor(), template_rows, start, end)
         rows = conn.execute(
             """SELECT i.id,i.due_date,i.status,t.id,t.title,t.description,t.reward_cents,t.required_people,
+                      t.due_by,t.schedule_type,t.weekdays,t.assigned_person_ids,t.rotate_on,
                       COALESCE(participants.assignees,'[]'::json),COALESCE(history.entries,'[]'::json)
                FROM task_instances i JOIN task_templates t ON t.id=i.template_id
                LEFT JOIN LATERAL (
@@ -516,9 +562,57 @@ def get_tasks(request: Request, family_hub_session: Annotated[str | None, Cookie
                ORDER BY i.due_date,i.status,t.title""", (WORKSPACE_ID, start, end)).fetchall()
         people = _available_people(conn)
     tasks = [{"id": str(r[0]), "dueDate": r[1], "status": r[2], "templateId": str(r[3]), "title": r[4],
-              "description": r[5], "rewardCents": r[6], "requiredPeople": r[7],
-              "assignees": r[8], "history": r[9]} for r in rows]
-    return {"tasks": tasks, "people": [{"id": str(r[0]), "name": r[1]} for r in people]}
+          "description": r[5], "rewardCents": r[6], "requiredPeople": r[7], "dueBy": r[8],
+          "scheduleType": r[9], "weekdays": r[10], "assignedPersonIds": [str(value) for value in (r[11] or [])],
+          "rotateOn": r[12], "assignees": r[13], "history": r[14]} for r in rows]
+    return {"tasks": tasks, "people": [{"id": str(r[0]), "name": r[1]} for r in people],
+            "currentUserId": effective_user_id}
+
+
+@app.get("/api/tasks/{task_id}")
+def get_task(task_id: str, request: Request, family_hub_session: Annotated[str | None, Cookie()] = None):
+    session = current_session(family_hub_session)
+    preview_user_id = request.query_params.get("previewUserId")
+    effective_user_id = session.user_id
+    if preview_user_id:
+        if session.role != "admin":
+            raise HTTPException(403, "Administrator access required")
+        with connection() as conn:
+            if not conn.execute("SELECT 1 FROM people WHERE id=%s AND workspace_id=%s", (preview_user_id, WORKSPACE_ID)).fetchone():
+                raise HTTPException(400, "Preview user not found")
+        effective_user_id = preview_user_id
+    with connection() as conn:
+        row = conn.execute(
+            """SELECT i.id,i.due_date,i.status,t.id,t.title,t.description,t.reward_cents,t.required_people,
+                      t.due_by,t.schedule_type,t.weekdays,t.assigned_person_ids,t.rotate_on,
+                      COALESCE(participants.assignees,'[]'::json),COALESCE(history.entries,'[]'::json)
+               FROM task_instances i JOIN task_templates t ON t.id=i.template_id
+               LEFT JOIN LATERAL (
+                 SELECT json_agg(json_build_object('id',p.id,'name',p.name,'isSignup',p.is_signup)
+                                 ORDER BY p.name) assignees
+                 FROM (SELECT p.id,p.name,false is_signup FROM people p WHERE p.id=i.assigned_person_id
+                       UNION SELECT p.id,p.name,true FROM people p JOIN task_instance_assignees a ON a.person_id=p.id
+                       WHERE a.task_instance_id=i.id) p
+               ) participants ON true
+               LEFT JOIN LATERAL (
+                 SELECT json_agg(json_build_object('id',h.id,'action',h.action,'actor',h.actor,
+                   'previousStatus',h.previous_status,'newStatus',h.new_status,
+                   'previousAssignedPersonId',h.previous_assigned_person_id,
+                   'newAssignedPersonId',h.new_assigned_person_id,'personId',h.person_id,
+                   'createdAt',h.created_at) ORDER BY h.created_at DESC) entries
+                 FROM task_history h WHERE h.task_instance_id=i.id
+               ) history ON true
+               WHERE t.workspace_id=%s AND i.id=%s""", (WORKSPACE_ID, task_id)
+        ).fetchone()
+        people = _available_people(conn)
+    if not row:
+        raise HTTPException(404, "Task not found")
+    task = {"id": str(row[0]), "dueDate": row[1], "status": row[2], "templateId": str(row[3]), "title": row[4],
+            "description": row[5], "rewardCents": row[6], "requiredPeople": row[7], "dueBy": row[8],
+            "scheduleType": row[9], "weekdays": row[10], "assignedPersonIds": [str(value) for value in (row[11] or [])],
+            "rotateOn": row[12], "assignees": row[13], "history": row[14]}
+    return {"task": task, "people": [{"id": str(r[0]), "name": r[1]} for r in people],
+            "currentUserId": effective_user_id}
 
 
 class TaskBody(BaseModel):
@@ -532,6 +626,8 @@ class TaskBody(BaseModel):
     assignees: list[str] = Field(default_factory=list)
     rewardCents: int | None = None
     requiredPeople: int = 1
+    dueBy: str | None = None
+    rotateOn: int | None = None
 
 
 @app.post("/api/tasks", status_code=201)
@@ -545,13 +641,17 @@ def create_task(body: TaskBody, family_hub_session: Annotated[str | None, Cookie
             due = date.fromisoformat(body.dueDate or "")
         except ValueError as error:
             raise HTTPException(400, "A one-time task requires dueDate") from error
-    weekdays = sorted({day for day in body.weekdays if 0 <= day <= 6}) if body.scheduleType == "weekly" else []
-    if body.scheduleType == "weekly" and not weekdays:
-        raise HTTPException(400, "A weekly task requires at least one weekday")
+    recurrence_types = {"weekly", "weekly_rotation"}
+    weekdays = sorted({day for day in body.weekdays if 0 <= day <= 6}) if body.scheduleType in recurrence_types else []
+    if body.scheduleType in recurrence_types and not weekdays:
+        raise HTTPException(400, "A recurring task requires at least one weekday")
     if body.requiredPeople < 1:
         raise HTTPException(400, "requiredPeople must be a positive integer")
     if body.rewardCents is not None and body.rewardCents < 0:
         raise HTTPException(400, "rewardCents must be a non-negative integer")
+    _validate_due_by(body.dueBy)
+    if body.rotateOn is not None and not 0 <= body.rotateOn <= 6:
+        raise HTTPException(400, "rotateOn must be between 0 and 6")
     with connection() as conn:
         if body.ownerId is not None or body.rotationIds:
             person_ids = _ordered_person_ids(body.ownerId, body.rotationIds)
@@ -573,14 +673,27 @@ def create_task(body: TaskBody, family_hub_session: Annotated[str | None, Cookie
                     person_ids.append(row[0])
         conn.execute(
             """INSERT INTO task_templates(id,workspace_id,title,description,schedule_type,due_date,weekdays,
-               assigned_person_ids,reward_cents,required_people) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+               assigned_person_ids,reward_cents,required_people,due_by,rotate_on)
+               VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
             (str(uuid.uuid4()), WORKSPACE_ID, body.title.strip(), body.description.strip() if body.description else None,
-             body.scheduleType, due, weekdays, person_ids, body.rewardCents, body.requiredPeople),
+             body.scheduleType, due, weekdays, person_ids, body.rewardCents, body.requiredPeople,
+             body.dueBy, body.rotateOn),
         )
     return {"ok": True}
 
 
 class TaskUpdate(BaseModel):
+    title: str | None = None
+    description: str | None = None
+    scheduleType: str | None = None
+    dueDate: str | None = None
+    weekdays: list[int] | None = None
+    ownerId: str | None = None
+    rotationIds: list[str] | None = None
+    rewardCents: int | None = None
+    requiredPeople: int | None = None
+    dueBy: str | None = None
+    rotateOn: int | None = None
     status: str | None = None
     assignedPersonId: str | None = None
     signupPersonId: str | None = None
@@ -594,6 +707,10 @@ def update_task(task_id: str, body: TaskUpdate, family_hub_session: Annotated[st
         raise HTTPException(400, "Invalid task status")
     if body.signupPersonId and body.withdrawPersonId:
         raise HTTPException(400, "Choose sign-up or withdrawal, not both")
+    editing = any(value is not None for value in (
+        body.title, body.description, body.scheduleType, body.dueDate, body.weekdays,
+        body.ownerId, body.rotationIds, body.rewardCents, body.requiredPeople, body.dueBy, body.rotateOn,
+    ))
     with connection() as conn:
         if body.signupPersonId or body.withdrawPersonId:
             row = conn.execute(
@@ -626,12 +743,72 @@ def update_task(task_id: str, body: TaskUpdate, family_hub_session: Annotated[st
                     conn.execute("INSERT INTO task_history(id,task_instance_id,action,actor,person_id) VALUES(%s,%s,'withdrew',%s,%s)",
                                  (str(uuid.uuid4()), task_id, session.email, person_id))
             return {"ok": True}
+        if editing:
+            if session.role != "admin":
+                raise HTTPException(403, "Administrator access required")
+            if not body.title or not body.title.strip() or not body.scheduleType or body.scheduleType not in SCHEDULE_TYPES:
+                raise HTTPException(400, "title and a valid scheduleType are required")
+            if body.requiredPeople is not None and body.requiredPeople < 1:
+                raise HTTPException(400, "requiredPeople must be a positive integer")
+            if body.rewardCents is not None and body.rewardCents < 0:
+                raise HTTPException(400, "rewardCents must be a non-negative integer")
+            _validate_due_by(body.dueBy)
+            if body.rotateOn is not None and not 0 <= body.rotateOn <= 6:
+                raise HTTPException(400, "rotateOn must be between 0 and 6")
+            if body.scheduleType == "once":
+                try:
+                    due = date.fromisoformat(body.dueDate or "")
+                except ValueError as error:
+                    raise HTTPException(400, "A one-time task requires dueDate") from error
+            else:
+                due = None
+            weekdays = sorted({day for day in (body.weekdays or []) if 0 <= day <= 6})
+            if body.scheduleType in {"weekly", "weekly_rotation"} and not weekdays:
+                raise HTTPException(400, "A recurring task requires at least one weekday")
+            person_ids = _ordered_person_ids(body.ownerId, body.rotationIds or [])
+            if person_ids:
+                available_ids = {str(row[0]) for row in _available_people(conn)}
+                if any(person_id not in available_ids for person_id in person_ids):
+                    raise HTTPException(400, "Task owners must be active members of the household access group.")
+            template = conn.execute(
+                """SELECT t.id FROM task_templates t JOIN task_instances i ON i.template_id=t.id
+                   WHERE i.id=%s AND t.workspace_id=%s FOR UPDATE""", (task_id, WORKSPACE_ID)
+            ).fetchone()
+            if not template:
+                raise HTTPException(404, "Task not found")
+            template_id = template[0]
+            conn.execute(
+                """UPDATE task_templates SET title=%s,description=%s,schedule_type=%s,due_date=%s,
+                   weekdays=%s,assigned_person_ids=%s,reward_cents=%s,required_people=%s,
+                   due_by=%s,rotate_on=%s WHERE id=%s""",
+                (body.title.strip(), body.description.strip() if body.description else None, body.scheduleType,
+                 due, weekdays, person_ids, body.rewardCents, body.requiredPeople or 1,
+                 body.dueBy, body.rotateOn, template_id),
+            )
+            conn.execute(
+                """UPDATE task_instances SET assigned_person_id=%s
+                   WHERE id=%s AND status='pending'""",
+                (person_ids[0] if person_ids else None, task_id),
+            )
+            conn.execute(
+                """DELETE FROM task_instances i
+                   WHERE i.template_id=%s AND i.due_date >= CURRENT_DATE AND i.status='pending'
+                     AND NOT EXISTS (SELECT 1 FROM task_instance_assignees a WHERE a.task_instance_id=i.id)
+                     AND NOT EXISTS (SELECT 1 FROM task_history h WHERE h.task_instance_id=i.id)
+                     AND i.id <> %s""",
+                (template_id, task_id),
+            )
+            return {"ok": True}
         current = conn.execute(
             """SELECT i.status,i.assigned_person_id FROM task_instances i JOIN task_templates t ON t.id=i.template_id
                WHERE i.id=%s AND t.workspace_id=%s FOR UPDATE""", (task_id, WORKSPACE_ID)).fetchone()
         if not current:
             raise HTTPException(404, "Task not found")
-        next_status, next_person = body.status or current[0], body.assignedPersonId if body.assignedPersonId is not None else current[1]
+        if body.status is not None and session.role != "admin" and current[1] != session.user_id:
+            raise HTTPException(403, "You can only update the completion status of tasks assigned to you.")
+        assigned_person_provided = "assignedPersonId" in body.model_fields_set
+        next_status = body.status or current[0]
+        next_person = body.assignedPersonId if assigned_person_provided else current[1]
         if next_person and not conn.execute("SELECT 1 FROM people WHERE id=%s AND workspace_id=%s", (next_person, WORKSPACE_ID)).fetchone():
             raise HTTPException(404, "Person not found")
         result = conn.execute(
@@ -651,7 +828,9 @@ def update_task(task_id: str, body: TaskUpdate, family_hub_session: Annotated[st
 
 @app.delete("/api/tasks/{task_id}")
 def delete_task(task_id: str, family_hub_session: Annotated[str | None, Cookie()] = None):
-    current_session(family_hub_session)
+    session = current_session(family_hub_session)
+    if session.role != "admin":
+        raise HTTPException(403, "Administrator access required")
     with connection() as conn:
         row = conn.execute(
             """DELETE FROM task_templates t WHERE t.workspace_id=%s AND t.id=(

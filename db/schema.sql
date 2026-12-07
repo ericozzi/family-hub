@@ -81,6 +81,8 @@ CREATE TABLE IF NOT EXISTS task_templates (
   assigned_person_ids UUID[] NOT NULL DEFAULT '{}',
   reward_cents INTEGER CHECK (reward_cents IS NULL OR reward_cents >= 0),
   required_people INTEGER NOT NULL DEFAULT 1 CHECK (required_people > 0),
+  due_by TEXT,
+  rotate_on INTEGER CHECK (rotate_on IS NULL OR rotate_on BETWEEN 0 AND 6),
   active BOOLEAN NOT NULL DEFAULT true,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );

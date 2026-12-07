@@ -1,13 +1,24 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import MarkdownMiniApp from "./markdown-mini-app";
 import SecretSantaMiniApp from "./secret-santa-mini-app";
 
 type UserRole = "admin" | "user";
 
 type ViewMode = "day" | "week" | "month" | "agenda";
-
+type TaskRecurrence = "once" | "daily" | "weekdays" | "weekends" | "custom";
+type TaskRotation = "none" | "daily" | "weekly";
+type TaskStatusFilter = "all" | "incomplete" | "completed";
+const DUE_BY_ORDER = ["anytime", "morning", "noon", "afternoon", "dinner", "bedtime"] as const;
+const DUE_BY_LABELS: Record<string, string> = {
+  anytime: "Anytime", morning: "Morning", noon: "Noon", afternoon: "Afternoon", dinner: "Dinner", bedtime: "Bedtime"
+};
+const isDueByDate = (value: string) => /^\d{4}-\d{2}-\d{2}$/.test(value);
+const dueByLabel = (value: string | null) => value && isDueByDate(value)
+  ? `Date: ${new Date(`${value}T00:00:00`).toLocaleDateString()}`
+  : DUE_BY_LABELS[value ?? "anytime"] ?? value;
 type EventItem = {
   id: string;
   title: string;
@@ -33,6 +44,11 @@ type TaskItem = {
   status: "pending" | "completed" | "skipped";
   title: string;
   description: string | null;
+  dueBy: string | null;
+  scheduleType: string;
+  weekdays: number[];
+  assignedPersonIds: string[];
+  rotateOn: number | null;
   rewardCents: number | null;
   requiredPeople: number;
   assignees: { id: string; name: string; isSignup: boolean }[];
@@ -103,13 +119,29 @@ function daysBetween(from: string, to: string): string[] {
   return days;
 }
 
-export default function Dashboard({ role }: { role: UserRole }) {
+export default function Dashboard({ role, previewMode = false, previewUserId }: {
+  role: UserRole; previewMode?: boolean; previewUserId?: string;
+}) {
+  const router = useRouter();
   const [date, setDate] = useState(localDateKey(new Date()));
   const [view, setView] = useState<ViewMode>("day");
+  const [collapsedAssigneeGroups, setCollapsedAssigneeGroups] = useState<string[]>([]);
+  const [showOtherUserTasks, setShowOtherUserTasks] = useState(role === "admin");
+  const [taskStatusFilter, setTaskStatusFilter] = useState<TaskStatusFilter>("all");
+  const [showTaskFilters, setShowTaskFilters] = useState(false);
   const [events, setEvents] = useState<EventItem[]>([]);
   const [tasks, setTasks] = useState<TaskItem[]>([]);
+  const [currentUserId, setCurrentUserId] = useState<string | null>(null);
   const [taskTitle, setTaskTitle] = useState("");
-  const [taskSchedule, setTaskSchedule] = useState<"once" | "daily" | "weekly_assignment" | "weekly_rotation" | "non_school_weekly">("once");
+  const [taskDescription, setTaskDescription] = useState("");
+  const [taskRecurrence, setTaskRecurrence] = useState<TaskRecurrence>("once");
+  const [taskCustomWeekdays, setTaskCustomWeekdays] = useState<number[]>([1, 2, 3, 4, 5]);
+  const [showCustomRecurrence, setShowCustomRecurrence] = useState(false);
+  const [taskDueBy, setTaskDueBy] = useState("anytime");
+  const [taskDueByDate, setTaskDueByDate] = useState("");
+  const [taskRotation, setTaskRotation] = useState<TaskRotation>("none");
+  const [taskRotateOn, setTaskRotateOn] = useState("1");
+  const [editingTask, setEditingTask] = useState<TaskItem | null>(null);
   const [taskOwnerId, setTaskOwnerId] = useState("");
   const [taskRotationIds, setTaskRotationIds] = useState<string[]>([]);
   const [taskReward, setTaskReward] = useState("");
@@ -118,8 +150,7 @@ export default function Dashboard({ role }: { role: UserRole }) {
   const [calendars, setCalendars] = useState<CalendarSource[]>([]);
   const [showCalendars, setShowCalendars] = useState(false);
   const [showTaskForm, setShowTaskForm] = useState(false);
-  const [activeTaskTab, setActiveTaskTab] = useState("unassigned");
-  const [expandedTask, setExpandedTask] = useState<string | null>(null);
+  const [reassigningTask, setReassigningTask] = useState<TaskItem | null>(null);
   const [message, setMessage] = useState("");
   const [weather, setWeather] = useState<Weather | null>(null);
   const [weatherStatus, setWeatherStatus] = useState("Finding your location...");
@@ -130,6 +161,7 @@ export default function Dashboard({ role }: { role: UserRole }) {
   const [showAdmin, setShowAdmin] = useState(false);
   const [showSecretSanta, setShowSecretSanta] = useState(false);
   const [darkMode, setDarkMode] = useState<boolean | null>(null);
+  const taskRequestId = useRef(0);
 
   const range = rangeFor(date, view);
   const visibleDays = daysBetween(range.from, range.to);
@@ -149,11 +181,14 @@ export default function Dashboard({ role }: { role: UserRole }) {
   }
 
   async function loadTasks() {
-    const response = await fetch(`/api/tasks?from=${range.from}&to=${range.to}`, { cache: "no-store" });
-    if (response.ok) {
+    const requestId = ++taskRequestId.current;
+    const previewQuery = previewMode && previewUserId ? `&previewUserId=${encodeURIComponent(previewUserId)}` : "";
+    const response = await fetch(`/api/tasks?from=${range.from}&to=${range.to}${previewQuery}`, { cache: "no-store" });
+    if (response.ok && requestId === taskRequestId.current) {
       const result = await response.json();
       setTasks(result.tasks);
       setPeople(result.people);
+      setCurrentUserId(result.currentUserId);
     }
   }
 
@@ -186,18 +221,72 @@ export default function Dashboard({ role }: { role: UserRole }) {
     );
   }
 
+  function resetTaskForm() {
+    setTaskTitle("");
+    setTaskDescription("");
+    setTaskRecurrence("once");
+    setTaskDueBy("anytime");
+    setTaskDueByDate("");
+    setTaskRotation("none");
+    setTaskRotateOn("1");
+    setTaskCustomWeekdays([1, 2, 3, 4, 5]);
+    setTaskRotationIds([]);
+    setTaskOwnerId("");
+    setTaskReward("");
+    setTaskRequiredPeople("1");
+    setEditingTask(null);
+  }
+
+  function editTask(task: TaskItem) {
+    const weekdays = task.weekdays ?? [];
+    const recurrence: TaskRecurrence = task.scheduleType === "once" ? "once"
+      : task.scheduleType === "daily" ? "daily"
+        : weekdays.length === 2 && weekdays.includes(0) && weekdays.includes(6) ? "weekends"
+          : weekdays.length === 5 && [1, 2, 3, 4, 5].every((day) => weekdays.includes(day)) ? "weekdays" : "custom";
+    setEditingTask(task);
+    setTaskTitle(task.title);
+    setTaskDescription(task.description ?? "");
+    setTaskRecurrence(recurrence);
+    setTaskCustomWeekdays(weekdays.length ? weekdays : [1, 2, 3, 4, 5]);
+    setTaskDueBy(task.dueBy && isDueByDate(task.dueBy) ? "date" : task.dueBy ?? "anytime");
+    setTaskDueByDate(task.dueBy && isDueByDate(task.dueBy) ? task.dueBy : "");
+    setTaskRotation(task.scheduleType === "weekly_rotation" ? "weekly" : task.scheduleType === "daily" ? "daily" : "none");
+    setTaskRotateOn(String(task.rotateOn ?? 1));
+    setTaskOwnerId(task.assignedPersonIds?.[0] ?? "");
+    setTaskRotationIds(task.assignedPersonIds?.slice(1) ?? []);
+    setTaskReward(task.rewardCents === null ? "" : (task.rewardCents / 100).toFixed(2));
+    setTaskRequiredPeople(String(task.requiredPeople));
+    setShowTaskForm(true);
+  }
+
   async function createTask(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const response = await fetch("/api/tasks", {
-      method: "POST",
+    if (taskRecurrence === "custom" && taskCustomWeekdays.length === 0) {
+      setMessage("Choose at least one day for custom recurrence.");
+      return;
+    }
+    const weekdays = taskRecurrence === "weekdays" ? [1, 2, 3, 4, 5]
+      : taskRecurrence === "weekends" ? [0, 6]
+        : taskRecurrence === "custom" ? taskCustomWeekdays : [];
+    const scheduleType = taskRotation === "daily" ? "daily"
+      : taskRecurrence === "once" ? "once"
+        : taskRotation === "weekly" ? "weekly_rotation"
+          : taskRecurrence === "daily" ? "daily" : "weekly";
+    const scheduleWeekdays = taskRotation === "daily" || taskRotation === "weekly" && taskRecurrence === "daily"
+      ? [0, 1, 2, 3, 4, 5, 6] : weekdays;
+    const response = await fetch(editingTask ? `/api/tasks/${editingTask.id}` : "/api/tasks", {
+      method: editingTask ? "PATCH" : "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
         title: taskTitle,
-        scheduleType: taskSchedule,
+        description: taskDescription,
+        scheduleType,
         dueDate: date,
-        weekdays: [],
+        weekdays: scheduleWeekdays,
+        dueBy: taskDueBy === "date" ? taskDueByDate || null : taskDueBy === "anytime" ? null : taskDueBy,
+        rotateOn: taskRotation === "weekly" ? Number(taskRotateOn) : null,
         ownerId: taskOwnerId || null,
-        rotationIds: taskRotationIds,
+        rotationIds: taskRotation === "none" ? [] : taskRotationIds,
         rewardCents: taskReward ? Math.round(Number(taskReward) * 100) : null,
         requiredPeople: Number(taskRequiredPeople)
       })
@@ -206,13 +295,9 @@ export default function Dashboard({ role }: { role: UserRole }) {
       setMessage((await response.json()).error ?? "Unable to create task.");
       return;
     }
-    setTaskTitle("");
-    setTaskOwnerId("");
-    setTaskRotationIds([]);
-    setTaskReward("");
-    setTaskRequiredPeople("1");
+    resetTaskForm();
     setShowTaskForm(false);
-    setMessage("Task added.");
+    setMessage(editingTask ? "Task updated." : "Task added.");
     await loadTasks();
   }
 
@@ -242,6 +327,7 @@ export default function Dashboard({ role }: { role: UserRole }) {
       return;
     }
     await loadTasks();
+    setReassigningTask(null);
   }
 
   async function withdraw(task: TaskItem, personId: string) {
@@ -436,28 +522,30 @@ export default function Dashboard({ role }: { role: UserRole }) {
     </article>;
   }
 
-  const taskTabs = useMemo(() => [
-    {
-      id: "unassigned",
-      label: "Unassigned",
-      tasks: tasks.filter((task) => task.assignees.length === 0)
-    },
-    ...people
-      .filter((person) => tasks.some((task) => task.assignees.some((assignee) => assignee.id === person.id)))
-      .map((person) => ({
-        id: person.id,
-        label: person.name,
-        tasks: tasks.filter((task) => task.assignees.some((assignee) => assignee.id === person.id))
-      }))
-  ], [people, tasks]);
-  const activeTab = taskTabs.find((tab) => tab.id === activeTaskTab) ?? taskTabs[0];
-  const activeTasks = activeTab?.tasks ?? [];
-
-  useEffect(() => {
-    if (!taskTabs.some((tab) => tab.id === activeTaskTab)) {
-      setActiveTaskTab(taskTabs[0]?.id ?? "unassigned");
+  const assigneeTaskGroups = useMemo(() => {
+    const groups = [
+      { id: "unassigned", label: "Unassigned", tasks: [] as TaskItem[] },
+      ...people.map((person) => ({ id: person.id, label: person.name, tasks: [] as TaskItem[] }))
+    ];
+    const groupsById = new Map(groups.map((group) => [group.id, group]));
+    const filteredTasks = tasks.filter((task) => taskStatusFilter === "all"
+      || (taskStatusFilter === "completed" ? task.status === "completed" : task.status !== "completed"));
+    for (const task of filteredTasks) {
+      const ownerId = task.assignees.find((person) => !person.isSignup)?.id ?? "unassigned";
+      (groupsById.get(ownerId) ?? groups[0]).tasks.push(task);
     }
-  }, [tasks, people, activeTaskTab, taskTabs]);
+    return groups
+      .map((group) => ({
+        ...group,
+        tasks: [...group.tasks].sort((left, right) => {
+          const dueByDifference = DUE_BY_ORDER.indexOf((left.dueBy ?? "anytime") as typeof DUE_BY_ORDER[number])
+            - DUE_BY_ORDER.indexOf((right.dueBy ?? "anytime") as typeof DUE_BY_ORDER[number]);
+          return dueByDifference || left.title.localeCompare(right.title);
+        })
+      }))
+      .filter((group) => showOtherUserTasks || group.id === "unassigned" || group.id === currentUserId)
+      .filter((group) => group.tasks.length > 0);
+  }, [currentUserId, people, showOtherUserTasks, taskStatusFilter, tasks]);
 
   function renderWeather() {
     return <section className="card weather-card">
@@ -490,57 +578,46 @@ export default function Dashboard({ role }: { role: UserRole }) {
   }
 
   function renderTask(task: TaskItem) {
-    const personName = (personId: string | null) =>
-      personId ? people.find((person) => person.id === personId)?.name ?? "Unknown person" : "Unassigned";
-    const historyLabel = (entry: TaskHistory) => {
-      if (entry.action === "status_changed") {
-        return `Status changed from ${entry.previousStatus} to ${entry.newStatus}`;
-      }
-
-      if (entry.action === "reassigned") {
-        return `Reassigned from ${personName(entry.previousAssignedPersonId)} to ${personName(entry.newAssignedPersonId)}`;
-      }
-      return `${entry.action === "signed_up" ? "Signed up" : "Withdrew"} ${personName(entry.personId)}`;
-    };
-    return <article className={`task-item ${task.status}`} key={task.id}>
-      <button className="task-check secondary" aria-label={`Complete ${task.title}`} onClick={() => void updateTask(task, task.status === "completed" ? "pending" : "completed")}><span className="material-symbols-rounded" aria-hidden="true">{task.status === "completed" ? "check_circle" : "radio_button_unchecked"}</span></button>
+    const signupNames = task.assignees.filter((person) => person.isSignup).map((person) => person.name).join(", ");
+    const hasAssignedOwner = task.assignees.some((person) => !person.isSignup);
+    const assignedToCurrentUser = currentUserId !== null
+      && task.assignees.some((person) => !person.isSignup && person.id === currentUserId);
+    const assignedToOtherUser = hasAssignedOwner && !assignedToCurrentUser;
+    const canChangeStatus = assignedToCurrentUser || (role === "admin" && assignedToOtherUser);
+    return <article className={`task-item ${task.status}${canChangeStatus || assignedToOtherUser ? " task-item-assigned" : ""}`} key={task.id} role="link" tabIndex={0}
+      aria-label={`Open task details for ${task.title}`}
+      onClick={() => router.push(`/dashboard/tasks/${task.id}${previewMode ? `?preview=1${previewUserId ? `&previewUserId=${encodeURIComponent(previewUserId)}` : ""}` : ""}`)}
+      onKeyDown={(event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          router.push(`/dashboard/tasks/${task.id}${previewMode ? `?preview=1${previewUserId ? `&previewUserId=${encodeURIComponent(previewUserId)}` : ""}` : ""}`);
+        }
+      }}>
+      {canChangeStatus && <input
+        className="task-complete-checkbox"
+        type="checkbox"
+        checked={task.status === "completed"}
+        disabled={previewMode || task.status === "skipped"}
+        aria-label={`${task.status === "completed" ? "Mark incomplete" : "Mark complete"} ${task.title}`}
+        onClick={(event) => event.stopPropagation()}
+        onChange={(event) => {
+          if (!previewMode && canChangeStatus) void updateTask(task, event.target.checked ? "completed" : "pending");
+        }}
+      />}
+      {!canChangeStatus && assignedToOtherUser && <input
+        className="task-complete-checkbox task-complete-checkbox-readonly"
+        type="checkbox"
+        checked={task.status === "completed"}
+        disabled
+        aria-label={`${task.status === "completed" ? "Completed" : "Incomplete"} ${task.title}`}
+        readOnly
+      />}
       <div>
         <strong>{task.title}</strong>
-        <p className="muted">{task.assignees.length ? task.assignees.map((person) => person.name).join(", ") : "No one signed up"}{task.description ? ` · ${task.description}` : ""}</p>
-        <p className="muted">{task.assignees.length} of {task.requiredPeople} people{task.rewardCents !== null ? ` · $${(task.rewardCents / 100).toFixed(2)} reward` : ""}</p>
-        <div className="task-reassign">
-          <label>
-            <span className="sr-only">Reassign {task.title}</span>
-            <select
-              aria-label={`Reassign ${task.title}`}
-              value={task.assignees.find((person) => !person.isSignup)?.id ?? ""}
-              onChange={(event) => void reassignTask(task, event.target.value)}
-            >
-              <option value="">Unassigned</option>
-              {people.map((person) => <option value={person.id} key={person.id}>{person.name}</option>)}
-            </select>
-          </label>
-        </div>
-        {people.length > 0 && <div className="task-signup">
-          {task.assignees.length < task.requiredPeople && people.map((person) => task.assignees.some((assignee) => assignee.id === person.id) ? null :
-            <button type="button" className="secondary icon-button" aria-label={`Sign up ${person.name}`} title={`Sign up ${person.name}`} key={`signup-${person.id}`} onClick={() => void signup(task, person.id)}><span className="material-symbols-rounded" aria-hidden="true">person_add</span></button>)}
-          {task.assignees.filter((person) => person.isSignup).map((person) => <button type="button" className="secondary icon-button" aria-label={`Leave ${person.name}`} title={`Leave ${person.name}`} key={`withdraw-${person.id}`} onClick={() => void withdraw(task, person.id)}><span className="material-symbols-rounded" aria-hidden="true">person_remove</span></button>)}
-        </div>}
+        {signupNames ? <p className="muted">{signupNames}</p> : !hasAssignedOwner && <p className="muted">No one signed up</p>}
+        <p className="muted">{task.assignees.length} of {task.requiredPeople} people{task.rewardCents !== null ? ` · $${(task.rewardCents / 100).toFixed(2)} reward` : ""}{task.dueBy ? ` · Due by ${dueByLabel(task.dueBy)}` : ""}</p>
       </div>
-      <div className="task-actions">
-        {task.status !== "completed" && <button className="task-skip secondary icon-button" aria-label={`Skip ${task.title}`} title={`Skip ${task.title}`} onClick={() => void updateTask(task, "skipped")}><span className="material-symbols-rounded" aria-hidden="true">skip_next</span></button>}
-        <button className="secondary icon-button" aria-label={expandedTask === task.id ? `Hide history for ${task.title}` : `Show history for ${task.title}`} title={expandedTask === task.id ? "Hide history" : "Show history"} onClick={() => setExpandedTask((current) => current === task.id ? null : task.id)}>
-          <span className="material-symbols-rounded" aria-hidden="true">history</span>{task.history.length ? <span className="icon-count">{task.history.length}</span> : null}
-        </button>
-        <button className="task-delete secondary icon-button" aria-label={`Delete ${task.title}`} title={`Delete ${task.title}`} onClick={() => void deleteTask(task)}><span className="material-symbols-rounded" aria-hidden="true">delete</span></button>
-      </div>
-      {expandedTask === task.id && <div className="task-history">
-        {task.history.length === 0 ? <p className="muted">No changes recorded yet.</p> :
-          task.history.map((entry) => <p key={entry.id}>
-            <strong>{historyLabel(entry)}</strong>
-            <span className="muted"> · {new Date(entry.createdAt).toLocaleString()}{entry.actor ? ` by ${entry.actor}` : ""}</span>
-          </p>)}
-      </div>}
+      <span className="material-symbols-rounded task-open-icon" aria-hidden="true">chevron_right</span>
     </article>;
   }
 
@@ -628,6 +705,10 @@ export default function Dashboard({ role }: { role: UserRole }) {
               </button>
             </div>
             <div className="admin-actions">
+              <a className="button secondary" href="/dashboard/preview" target="_blank" rel="noreferrer">
+                <span className="material-symbols-rounded" aria-hidden="true">visibility</span>
+                Preview as non-administrator
+              </a>
               <button type="button" className="secondary" onClick={() => void syncGoogleUsers()} disabled={syncingUsers}>
                 <span className="material-symbols-rounded" aria-hidden="true">sync</span>
                 {syncingUsers ? "Syncing users..." : "Sync users"}
@@ -636,6 +717,22 @@ export default function Dashboard({ role }: { role: UserRole }) {
                 <span className="material-symbols-rounded" aria-hidden="true">sync</span>
                 {syncingCalendars ? "Syncing calendars..." : "Sync calendar events"}
               </button>
+            </div>
+          </section>
+        </div>
+      </div>}
+      {reassigningTask && <div className="mini-app-overlay" onMouseDown={() => setReassigningTask(null)}>
+        <div className="mini-app-dialog reassign-dialog" role="dialog" aria-modal="true" aria-label={`Reassign ${reassigningTask.title}`} onMouseDown={(event) => event.stopPropagation()}>
+          <section className="card">
+            <div className="section-heading">
+              <div><p className="eyebrow">Task assignment</p><h2>Reassign {reassigningTask.title}</h2></div>
+              <button type="button" className="secondary icon-button" aria-label="Close reassign dialog" title="Close" onClick={() => setReassigningTask(null)}>
+                <span className="material-symbols-rounded" aria-hidden="true">close</span>
+              </button>
+            </div>
+            <div className="reassign-options">
+              <button type="button" className="secondary" onClick={() => void reassignTask(reassigningTask, "")}>Unassigned</button>
+              {people.map((person) => <button type="button" className="secondary" key={person.id} onClick={() => void reassignTask(reassigningTask, person.id)}>{person.name}</button>)}
             </div>
           </section>
         </div>
@@ -686,32 +783,48 @@ export default function Dashboard({ role }: { role: UserRole }) {
         <div className="section-heading">
           <div><p className="eyebrow">Household tasks</p><p className="muted">Daily, weekly, and rotating assignments for {formattedDate}.</p></div>
           <div className="actions">
-            <button type="button" className="secondary icon-button create-task-button" aria-label={showTaskForm ? "Cancel new task" : "Create new task"} title={showTaskForm ? "Cancel" : "Create new task"} onClick={() => setShowTaskForm((current) => !current)}>
+            <div className="task-filter-dropdown">
+              <button type="button" className="secondary icon-button" aria-label="Task filters" title="Task filters" aria-expanded={showTaskFilters} onClick={() => setShowTaskFilters((current) => !current)}>
+                <svg viewBox="0 0 24 24" height="24" width="24" aria-hidden="true"><path d="M10 18v-2h4v2h-4Zm-4-5v-2h12v2H6ZM3 8V6h18v2H3Z" fill="currentColor" /></svg>
+              </button>
+              {showTaskFilters && <div className="task-filter-menu" role="dialog" aria-label="Task filters">
+                <label className="task-visibility-toggle">
+                  <input
+                    type="checkbox"
+                    checked={showOtherUserTasks}
+                    onChange={(event) => setShowOtherUserTasks(event.target.checked)}
+                  />
+                  Show other users
+                </label>
+                <label className="task-status-filter">
+                  Status
+                  <select aria-label="Filter tasks by status" value={taskStatusFilter} onChange={(event) => setTaskStatusFilter(event.target.value as TaskStatusFilter)}>
+                    <option value="all">All</option>
+                    <option value="incomplete">Incomplete</option>
+                    <option value="completed">Completed</option>
+                  </select>
+                </label>
+              </div>}
+            </div>
+            <button type="button" className="secondary icon-button create-task-button" aria-label={showTaskForm ? "Cancel task form" : "Create new task"} title={showTaskForm ? "Cancel" : "Create new task"} onClick={() => {
+              if (showTaskForm) resetTaskForm();
+              setShowTaskForm((current) => !current);
+            }}>
               <span className="material-symbols-rounded" aria-hidden="true">{showTaskForm ? "close" : "add"}</span>
             </button>
           </div>
         </div>
         {showTaskForm && <form className="task-form" onSubmit={createTask}>
-          <div className="task-form-basics">
+          <label className="task-form-title">
+            Task name
+            <input aria-label="Task name" placeholder="e.g. Take out the trash" value={taskTitle} onChange={(event) => setTaskTitle(event.target.value)} required />
+          </label>
+          <label className="task-form-description">
+            Description <span className="muted">Markdown supported</span>
+            <textarea aria-label="Task description" placeholder="Add instructions, context, or a checklist..." value={taskDescription} onChange={(event) => setTaskDescription(event.target.value)} />
+          </label>
+          <div className="task-form-grid">
             <label>
-              Task or job
-              <input aria-label="Task title" placeholder="e.g. Take out the trash" value={taskTitle} onChange={(event) => setTaskTitle(event.target.value)} required />
-            </label>
-            <label>
-              Schedule
-              <select aria-label="Task schedule" value={taskSchedule} onChange={(event) => setTaskSchedule(event.target.value as "once" | "daily" | "weekly_assignment" | "weekly_rotation" | "non_school_weekly")}>
-                <option value="once">Once</option>
-                <option value="daily">Daily, rotate assignee</option>
-                <option value="weekly_assignment">All week, same assignee</option>
-                <option value="weekly_rotation">All week, rotate weekly</option>
-                <option value="non_school_weekly">Non-school days, same assignee</option>
-              </select>
-            </label>
-          </div>
-          <fieldset className="task-assignment-panel">
-            <legend>Assignment</legend>
-            <p className="muted">Choose the current owner. Add other people below in the order they should rotate.</p>
-            <label className="task-owner-field">
               Current owner
               <select aria-label="Current task owner" value={taskOwnerId} onChange={(event) => {
                 setTaskOwnerId(event.target.value);
@@ -721,9 +834,70 @@ export default function Dashboard({ role }: { role: UserRole }) {
                 {people.map((person) => <option value={person.id} key={person.id}>{person.name}</option>)}
               </select>
             </label>
+            <label>
+              Dollar value <span className="muted">(optional)</span>
+              <input aria-label="Task dollar value" type="number" min="0" step="0.01" placeholder="$0.00" value={taskReward} onChange={(event) => setTaskReward(event.target.value)} />
+            </label>
+            <label>
+              Recurrence
+              <select aria-label="Task recurrence" value={taskRecurrence} onChange={(event) => {
+                const value = event.target.value as TaskRecurrence;
+                setTaskRecurrence(value);
+                if (value === "custom") setShowCustomRecurrence(true);
+              }}>
+                <option value="once">Does not repeat</option>
+                <option value="daily">Daily</option>
+                <option value="weekdays">Weekdays</option>
+                <option value="weekends">Weekends</option>
+                <option value="custom">Custom...</option>
+              </select>
+              {taskRecurrence === "custom" && <button type="button" className="task-inline-action" onClick={() => setShowCustomRecurrence(true)}>
+                {taskCustomWeekdays.length ? `Edit: ${taskCustomWeekdays.map((day) => ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][day]).join(", ")}` : "Choose days"}
+              </button>}
+            </label>
+            <label>
+              Due by
+              <select aria-label="Task due by" value={taskDueBy} onChange={(event) => setTaskDueBy(event.target.value)}>
+                <option value="anytime">Anytime</option>
+                <option value="morning">Morning</option>
+                <option value="noon">Noon</option>
+                <option value="afternoon">Afternoon</option>
+                <option value="dinner">Dinner</option>
+                <option value="bedtime">Bedtime</option>
+                <option value="date">Specific date</option>
+              </select>
+              {taskDueBy === "date" && <input aria-label="Task due by date" type="date" value={taskDueByDate} onChange={(event) => setTaskDueByDate(event.target.value)} required />}
+            </label>
+            <label>
+              Rotate responsibility
+              <select aria-label="Rotate responsibility" value={taskRotation} onChange={(event) => {
+                const value = event.target.value as TaskRotation;
+                setTaskRotation(value);
+                if (value === "daily") setTaskRecurrence("daily");
+              }}>
+                <option value="none">Does not rotate</option>
+                <option value="daily">Daily</option>
+                <option value="weekly">Weekly</option>
+              </select>
+            </label>
+            <label>
+              Rotate on
+              <select aria-label="Rotate on" value={taskRotateOn} onChange={(event) => setTaskRotateOn(event.target.value)} disabled={taskRotation !== "weekly"}>
+                <option value="0">Sunday</option>
+                <option value="1">Monday</option>
+                <option value="2">Tuesday</option>
+                <option value="3">Wednesday</option>
+                <option value="4">Thursday</option>
+                <option value="5">Friday</option>
+                <option value="6">Saturday</option>
+              </select>
+            </label>
+          </div>
+          <fieldset className="task-assignment-panel">
+            <legend>Rotate with</legend>
+            <p className="muted">Add people in the order they should receive rotating assignments.</p>
             <div className="task-rotation-field">
               <div className="task-rotation-heading">
-                <strong>Rotate with</strong>
                 <button type="button" className="secondary icon-button" aria-label="Add rotation participant" title="Add rotation participant" onClick={addRotationPerson} disabled={!people.some((person) => person.id !== taskOwnerId && !taskRotationIds.includes(person.id))}><span className="material-symbols-rounded" aria-hidden="true">add</span></button>
               </div>
               {taskRotationIds.length === 0 ? <p className="muted task-rotation-empty">No additional rotation participants.</p> :
@@ -741,30 +915,48 @@ export default function Dashboard({ role }: { role: UserRole }) {
               <small className="muted">Names come from signed-in Google accounts in the allowed domain.</small>
             </div>
           </fieldset>
-          <div className="task-form-options">
-            <label>
-              Reward <span className="muted">(optional)</span>
-              <input aria-label="Task reward in dollars" type="number" min="0" step="0.01" placeholder="$0.00" value={taskReward} onChange={(event) => setTaskReward(event.target.value)} />
-            </label>
-            <label>
-              People needed
-              <input aria-label="Required people" type="number" min="1" step="1" value={taskRequiredPeople} onChange={(event) => setTaskRequiredPeople(event.target.value)} />
-            </label>
-            <button className="task-form-submit icon-button" aria-label="Add task" title="Add task"><span className="material-symbols-rounded" aria-hidden="true">check</span></button>
+          <label className="task-form-people">
+            People needed
+            <input aria-label="Required people" type="number" min="1" step="1" value={taskRequiredPeople} onChange={(event) => setTaskRequiredPeople(event.target.value)} />
+          </label>
+          <div className="task-form-actions">
+            <button type="button" className="secondary" onClick={() => {
+              resetTaskForm();
+              setShowTaskForm(false);
+            }}>Cancel</button>
+            <button className="task-form-submit"><span className="material-symbols-rounded" aria-hidden="true">check</span> {editingTask ? "Save changes" : "Add task"}</button>
           </div>
+          {showCustomRecurrence && <div className="custom-recurrence-overlay" onMouseDown={() => setShowCustomRecurrence(false)}>
+            <div className="custom-recurrence-dialog" role="dialog" aria-modal="true" aria-labelledby="custom-recurrence-title" onMouseDown={(event) => event.stopPropagation()}>
+              <h2 id="custom-recurrence-title">Custom recurrence</h2>
+              <p className="muted">Repeat on:</p>
+              <div className="weekday-picker" role="group" aria-label="Custom recurrence days">
+                {["S", "M", "T", "W", "T", "F", "S"].map((label, day) =>
+                  <button type="button" className={taskCustomWeekdays.includes(day) ? "weekday selected" : "weekday"} aria-pressed={taskCustomWeekdays.includes(day)} key={`${label}-${day}`} onClick={() => setTaskCustomWeekdays((current) => current.includes(day) ? current.filter((value) => value !== day) : [...current, day].sort())}>{label}</button>
+                )}
+              </div>
+              <div className="custom-recurrence-actions">
+                <button type="button" className="secondary" onClick={() => setShowCustomRecurrence(false)}>Cancel</button>
+                <button type="button" onClick={() => setShowCustomRecurrence(false)} disabled={taskCustomWeekdays.length === 0}>Done</button>
+              </div>
+            </div>
+          </div>}
         </form>}
-        <div className="task-tabs" role="tablist" aria-label="Tasks by assigned person">
-          {taskTabs.map((tab) => <button
-            type="button"
-            role="tab"
-            aria-selected={tab.id === activeTab?.id}
-            className={tab.id === activeTab?.id ? "task-tab active" : "task-tab"}
-            key={tab.id}
-            onClick={() => setActiveTaskTab(tab.id)}
-          >{tab.label}<span>{tab.tasks.length}</span></button>)}
-        </div>
-        {activeTasks.length === 0 ? <p className="empty">{tasks.length === 0 ? "No jobs assigned for this day." : `No jobs for ${activeTab?.label ?? "this person"}.`}</p> :
-          <div className="task-list" role="tabpanel">{activeTasks.map(renderTask)}</div>}
+        {assigneeTaskGroups.length === 0 ? <p className="empty">No jobs assigned for this day.</p> :
+          <div className="task-assignee-grid" role="list">
+            {assigneeTaskGroups.map((group) => <section className="task-assignee-group" key={group.id} role="listitem">
+              <div className="task-assignee-heading">
+                <h3>{group.label}</h3>
+                <div className="task-assignee-heading-actions">
+                  <span>{group.tasks.length}</span>
+                  <button type="button" className="secondary icon-button task-assignee-toggle" aria-label={`${collapsedAssigneeGroups.includes(group.id) ? "Expand" : "Collapse"} ${group.label} tasks`} aria-expanded={!collapsedAssigneeGroups.includes(group.id)} title={collapsedAssigneeGroups.includes(group.id) ? "Expand tasks" : "Collapse tasks"} onClick={() => setCollapsedAssigneeGroups((current) => current.includes(group.id) ? current.filter((id) => id !== group.id) : [...current, group.id])}>
+                    <span className="material-symbols-rounded" aria-hidden="true">{collapsedAssigneeGroups.includes(group.id) ? "expand_more" : "expand_less"}</span>
+                  </button>
+                </div>
+              </div>
+              {!collapsedAssigneeGroups.includes(group.id) && <div className="task-list">{group.tasks.map(renderTask)}</div>}
+            </section>)}
+          </div>}
         </section>
         <section className="card calendar-card">
         <div className="section-heading calendar-heading">
