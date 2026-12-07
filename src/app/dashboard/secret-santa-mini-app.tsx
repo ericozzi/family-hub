@@ -63,8 +63,8 @@ export default function SecretSantaMiniApp({ onClose }: { onClose?: () => void }
         <p className="muted">Randomly draw assignments without assigning anyone to themselves.</p>
       </div>
       <div className="actions">
-        <button type="button" className="icon-button" aria-label="Draw and email Secret Santa picks" title="Draw and email picks" onClick={() => void draw()} disabled={drawing || selectedIds.length < 2}>✉</button>
-        {onClose && <button type="button" className="secondary icon-button" aria-label="Close Secret Santa" title="Close" onClick={onClose}>×</button>}
+        <button type="button" className="icon-button" aria-label="Draw and email Secret Santa picks" title="Draw and email picks" onClick={() => void draw()} disabled={drawing || selectedIds.length < 2}><span className="material-symbols-rounded" aria-hidden="true">mail</span></button>
+        {onClose && <button type="button" className="secondary icon-button" aria-label="Close Secret Santa" title="Close" onClick={onClose}><span className="material-symbols-rounded" aria-hidden="true">close</span></button>}
       </div>
     </div>
     {participants.length < 2 ? <p className="empty">At least two active household members are required.</p> :

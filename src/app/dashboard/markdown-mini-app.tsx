@@ -136,13 +136,13 @@ export default function MarkdownMiniApp({ role }: Props) {
     <div className="section-heading">
       <div><p className="eyebrow">Shared notes</p></div>
       {role === "admin" && <button type="button" className="secondary icon-button" aria-label={editing ? "Cancel editing shared notes" : "Edit shared notes"} title={editing ? "Cancel" : "Edit"} onClick={() => { setDraft(content); setEditing((current) => !current); }}>
-        {editing ? "×" : "✎"}
+        <span className="material-symbols-rounded" aria-hidden="true">{editing ? "close" : "edit"}</span>
       </button>}
     </div>
     {editing ? <div className="markdown-editor">
       <textarea aria-label="Shared markdown content" value={draft} onChange={(event) => setDraft(event.target.value)} />
       <div className="markdown-editor-actions">
-        <button type="button" className="icon-button" aria-label="Save shared notes" title="Save shared notes" onClick={() => void save()}>✓</button>
+        <button type="button" className="icon-button" aria-label="Save shared notes" title="Save shared notes" onClick={() => void save()}><span className="material-symbols-rounded" aria-hidden="true">save</span></button>
         {status && <span className="muted">{status}</span>}
       </div>
     </div> : content ? <div className="markdown-content">{renderMarkdown(content)}</div> : <p className="empty">{status || "No shared markdown has been added yet."}</p>}

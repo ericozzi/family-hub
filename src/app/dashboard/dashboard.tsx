@@ -122,8 +122,10 @@ export default function Dashboard({ role }: { role: UserRole }) {
   const [message, setMessage] = useState("");
   const [weather, setWeather] = useState<Weather | null>(null);
   const [weatherStatus, setWeatherStatus] = useState("Finding your location...");
+  const [showWeather, setShowWeather] = useState(false);
   const [syncingUsers, setSyncingUsers] = useState(false);
   const [showSecretSanta, setShowSecretSanta] = useState(false);
+  const [darkMode, setDarkMode] = useState<boolean | null>(null);
 
   const range = rangeFor(date, view);
   const visibleDays = daysBetween(range.from, range.to);
@@ -330,6 +332,18 @@ export default function Dashboard({ role }: { role: UserRole }) {
   }, []);
 
   useEffect(() => {
+    const enabled = window.localStorage.getItem("family-hub-theme") === "dark";
+    setDarkMode(enabled);
+    document.documentElement.dataset.theme = enabled ? "dark" : "light";
+  }, []);
+
+  useEffect(() => {
+    if (darkMode === null) return;
+    document.documentElement.dataset.theme = darkMode ? "dark" : "light";
+    window.localStorage.setItem("family-hub-theme", darkMode ? "dark" : "light");
+  }, [darkMode]);
+
+  useEffect(() => {
     if (!showSecretSanta) return;
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key === "Escape") setShowSecretSanta(false);
@@ -341,6 +355,19 @@ export default function Dashboard({ role }: { role: UserRole }) {
       document.body.style.overflow = "";
     };
   }, [showSecretSanta]);
+
+  useEffect(() => {
+    if (!showWeather) return;
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setShowWeather(false);
+    };
+    document.addEventListener("keydown", closeOnEscape);
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.removeEventListener("keydown", closeOnEscape);
+      document.body.style.overflow = "";
+    };
+  }, [showWeather]);
 
   useEffect(() => {
     const refreshCalendar = () => {
@@ -403,8 +430,11 @@ export default function Dashboard({ role }: { role: UserRole }) {
   function renderWeather() {
     return <section className="card weather-card">
       <div className="section-heading">
-        <div><p className="eyebrow">Local forecast</p></div>
-        <button type="button" className="secondary icon-button" aria-label="Refresh forecast" title="Refresh forecast" onClick={refreshWeather}>↻</button>
+        <div><p className="eyebrow">Local forecast</p><p className="muted">{weather?.timezone ?? "Current location"}</p></div>
+        <div className="actions">
+          <button type="button" className="secondary icon-button" aria-label="Refresh forecast" title="Refresh forecast" onClick={refreshWeather}><span className="material-symbols-rounded" aria-hidden="true">refresh</span></button>
+          <button type="button" className="secondary icon-button" aria-label="Close weather forecast" title="Close" onClick={() => setShowWeather(false)}><span className="material-symbols-rounded" aria-hidden="true">close</span></button>
+        </div>
       </div>
       {!weather ? <p className="muted">{weatherStatus}</p> :
         <>
@@ -441,7 +471,7 @@ export default function Dashboard({ role }: { role: UserRole }) {
       return `${entry.action === "signed_up" ? "Signed up" : "Withdrew"} ${personName(entry.personId)}`;
     };
     return <article className={`task-item ${task.status}`} key={task.id}>
-      <button className="task-check secondary" aria-label={`Complete ${task.title}`} onClick={() => void updateTask(task, task.status === "completed" ? "pending" : "completed")}>{task.status === "completed" ? "✓" : "○"}</button>
+      <button className="task-check secondary" aria-label={`Complete ${task.title}`} onClick={() => void updateTask(task, task.status === "completed" ? "pending" : "completed")}><span className="material-symbols-rounded" aria-hidden="true">{task.status === "completed" ? "check_circle" : "radio_button_unchecked"}</span></button>
       <div>
         <strong>{task.title}</strong>
         <p className="muted">{task.assignees.length ? task.assignees.map((person) => person.name).join(", ") : "No one signed up"}{task.description ? ` · ${task.description}` : ""}</p>
@@ -461,16 +491,16 @@ export default function Dashboard({ role }: { role: UserRole }) {
         </div>
         {people.length > 0 && <div className="task-signup">
           {task.assignees.length < task.requiredPeople && people.map((person) => task.assignees.some((assignee) => assignee.id === person.id) ? null :
-            <button type="button" className="secondary icon-button" aria-label={`Sign up ${person.name}`} title={`Sign up ${person.name}`} key={`signup-${person.id}`} onClick={() => void signup(task, person.id)}>+</button>)}
-          {task.assignees.filter((person) => person.isSignup).map((person) => <button type="button" className="secondary icon-button" aria-label={`Leave ${person.name}`} title={`Leave ${person.name}`} key={`withdraw-${person.id}`} onClick={() => void withdraw(task, person.id)}>−</button>)}
+            <button type="button" className="secondary icon-button" aria-label={`Sign up ${person.name}`} title={`Sign up ${person.name}`} key={`signup-${person.id}`} onClick={() => void signup(task, person.id)}><span className="material-symbols-rounded" aria-hidden="true">person_add</span></button>)}
+          {task.assignees.filter((person) => person.isSignup).map((person) => <button type="button" className="secondary icon-button" aria-label={`Leave ${person.name}`} title={`Leave ${person.name}`} key={`withdraw-${person.id}`} onClick={() => void withdraw(task, person.id)}><span className="material-symbols-rounded" aria-hidden="true">person_remove</span></button>)}
         </div>}
       </div>
       <div className="task-actions">
-        {task.status !== "completed" && <button className="task-skip secondary icon-button" aria-label={`Skip ${task.title}`} title={`Skip ${task.title}`} onClick={() => void updateTask(task, "skipped")}>»</button>}
+        {task.status !== "completed" && <button className="task-skip secondary icon-button" aria-label={`Skip ${task.title}`} title={`Skip ${task.title}`} onClick={() => void updateTask(task, "skipped")}><span className="material-symbols-rounded" aria-hidden="true">skip_next</span></button>}
         <button className="secondary icon-button" aria-label={expandedTask === task.id ? `Hide history for ${task.title}` : `Show history for ${task.title}`} title={expandedTask === task.id ? "Hide history" : "Show history"} onClick={() => setExpandedTask((current) => current === task.id ? null : task.id)}>
-          ◷{task.history.length ? <span className="icon-count">{task.history.length}</span> : null}
+          <span className="material-symbols-rounded" aria-hidden="true">history</span>{task.history.length ? <span className="icon-count">{task.history.length}</span> : null}
         </button>
-        <button className="task-delete secondary icon-button" aria-label={`Delete ${task.title}`} title={`Delete ${task.title}`} onClick={() => void deleteTask(task)}>×</button>
+        <button className="task-delete secondary icon-button" aria-label={`Delete ${task.title}`} title={`Delete ${task.title}`} onClick={() => void deleteTask(task)}><span className="material-symbols-rounded" aria-hidden="true">delete</span></button>
       </div>
       {expandedTask === task.id && <div className="task-history">
         {task.history.length === 0 ? <p className="muted">No changes recorded yet.</p> :
@@ -485,9 +515,38 @@ export default function Dashboard({ role }: { role: UserRole }) {
   return (
     <main className="app-shell">
       <header className="topbar">
-        <div><p className="eyebrow">Household Hub</p><h1>Calendar</h1></div>
-        <form action="/api/auth/logout" method="post"><button className="secondary icon-button" aria-label="Sign out" title="Sign out">⎋</button></form>
+        <div><p className="eyebrow">Family Hub</p></div>
+        <div className="actions">
+          <button
+            type="button"
+            className="weather-summary"
+            aria-expanded={showWeather}
+            aria-controls="weather-dialog"
+            aria-label={weather ? `Weather: ${Math.round(weather.current.temperature)} degrees, ${weather.current.description}` : "Show local weather"}
+            onClick={() => setShowWeather(true)}
+          >
+            <span className="material-symbols-rounded" aria-hidden="true">partly_cloudy_day</span>
+            <span>{weather ? `${Math.round(weather.current.temperature)}°` : "Weather"}</span>
+            {weather && <small>{weather.current.description}</small>}
+          </button>
+          <button type="button" className="secondary icon-button" aria-label={darkMode ? "Use light theme" : "Use dark theme"} title={darkMode ? "Use light theme" : "Use dark theme"} onClick={() => setDarkMode((current) => !current)} disabled={darkMode === null}>
+            <span className="material-symbols-rounded" aria-hidden="true">{darkMode ? "light_mode" : "dark_mode"}</span>
+          </button>
+          <form action="/api/auth/logout" method="post"><button className="secondary icon-button" aria-label="Sign out" title="Sign out"><span className="material-symbols-rounded" aria-hidden="true">logout</span></button></form>
+        </div>
       </header>
+      {showWeather && <div className="mini-app-overlay" onMouseDown={() => setShowWeather(false)}>
+        <div
+          id="weather-dialog"
+          className="mini-app-dialog weather-dialog"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Local forecast"
+          onMouseDown={(event) => event.stopPropagation()}
+        >
+          {renderWeather()}
+        </div>
+      </div>}
       <nav className="app-bar" aria-label="Mini apps">
         <span className="app-bar-label">Apps</span>
         <button
@@ -497,7 +556,7 @@ export default function Dashboard({ role }: { role: UserRole }) {
           aria-controls="secret-santa-dialog"
           onClick={() => setShowSecretSanta(true)}
         >
-          <span aria-hidden="true">✉</span>
+          <span className="material-symbols-rounded" aria-hidden="true">mail</span>
           <span>Secret Santa</span>
         </button>
       </nav>
@@ -514,17 +573,16 @@ export default function Dashboard({ role }: { role: UserRole }) {
         </div>
       </div>}
       {message && <p className="notice">{message}</p>}
-      {renderWeather()}
       <MarkdownMiniApp role={role} />
       <section className="card task-card">
         <div className="section-heading">
           <div><p className="eyebrow">Household tasks</p><p className="muted">Daily, weekly, and rotating assignments for {formattedDate}.</p></div>
           <div className="actions">
             {role === "admin" && <button type="button" className="secondary icon-button" aria-label="Sync Google users" title="Sync Google users" onClick={() => void syncGoogleUsers()} disabled={syncingUsers}>
-              ↻
+              <span className="material-symbols-rounded" aria-hidden="true">sync</span>
             </button>}
             <button type="button" className="secondary icon-button create-task-button" aria-label={showTaskForm ? "Cancel new task" : "Create new task"} title={showTaskForm ? "Cancel" : "Create new task"} onClick={() => setShowTaskForm((current) => !current)}>
-              {showTaskForm ? "×" : "+"}
+              <span className="material-symbols-rounded" aria-hidden="true">{showTaskForm ? "close" : "add"}</span>
             </button>
           </div>
         </div>
@@ -561,7 +619,7 @@ export default function Dashboard({ role }: { role: UserRole }) {
             <div className="task-rotation-field">
               <div className="task-rotation-heading">
                 <strong>Rotate with</strong>
-                <button type="button" className="secondary icon-button" aria-label="Add rotation participant" title="Add rotation participant" onClick={addRotationPerson} disabled={!people.some((person) => person.id !== taskOwnerId && !taskRotationIds.includes(person.id))}>+</button>
+                <button type="button" className="secondary icon-button" aria-label="Add rotation participant" title="Add rotation participant" onClick={addRotationPerson} disabled={!people.some((person) => person.id !== taskOwnerId && !taskRotationIds.includes(person.id))}><span className="material-symbols-rounded" aria-hidden="true">add</span></button>
               </div>
               {taskRotationIds.length === 0 ? <p className="muted task-rotation-empty">No additional rotation participants.</p> :
                 taskRotationIds.map((personId, index) => <div className="task-rotation-row" key={personId}>
@@ -571,9 +629,9 @@ export default function Dashboard({ role }: { role: UserRole }) {
                       <option value={person.id} key={person.id}>{person.name}</option>
                     )}
                   </select>
-                  <button type="button" className="secondary" aria-label={`Move ${personId} up`} title="Move up" onClick={() => moveRotationPerson(index, -1)} disabled={index === 0}>↑</button>
-                  <button type="button" className="secondary" aria-label={`Move ${personId} down`} title="Move down" onClick={() => moveRotationPerson(index, 1)} disabled={index === taskRotationIds.length - 1}>↓</button>
-                  <button type="button" className="secondary icon-button" aria-label={`Remove ${personId} from rotation`} title="Remove from rotation" onClick={() => setTaskRotationIds((current) => current.filter((id) => id !== personId))}>×</button>
+                  <button type="button" className="secondary icon-button" aria-label={`Move ${personId} up`} title="Move up" onClick={() => moveRotationPerson(index, -1)} disabled={index === 0}><span className="material-symbols-rounded" aria-hidden="true">expand_less</span></button>
+                  <button type="button" className="secondary icon-button" aria-label={`Move ${personId} down`} title="Move down" onClick={() => moveRotationPerson(index, 1)} disabled={index === taskRotationIds.length - 1}><span className="material-symbols-rounded" aria-hidden="true">expand_more</span></button>
+                  <button type="button" className="secondary icon-button" aria-label={`Remove ${personId} from rotation`} title="Remove from rotation" onClick={() => setTaskRotationIds((current) => current.filter((id) => id !== personId))}><span className="material-symbols-rounded" aria-hidden="true">close</span></button>
                 </div>)}
               <small className="muted">Names come from signed-in Google accounts in the allowed domain.</small>
             </div>
@@ -587,7 +645,7 @@ export default function Dashboard({ role }: { role: UserRole }) {
               People needed
               <input aria-label="Required people" type="number" min="1" step="1" value={taskRequiredPeople} onChange={(event) => setTaskRequiredPeople(event.target.value)} />
             </label>
-            <button className="task-form-submit icon-button" aria-label="Add task" title="Add task">✓</button>
+            <button className="task-form-submit icon-button" aria-label="Add task" title="Add task"><span className="material-symbols-rounded" aria-hidden="true">check</span></button>
           </div>
         </form>}
         <div className="task-tabs" role="tablist" aria-label="Tasks by assigned person">
@@ -608,16 +666,16 @@ export default function Dashboard({ role }: { role: UserRole }) {
           <div><p className="eyebrow">Calendar</p><span className="muted">{events.length} events</span></div>
           <div className="actions">
             {calendars.length === 0 && <a className="button secondary" href="/api/google/connect">Connect Google Calendar</a>}
-            <button className="secondary icon-button" aria-label="Sync calendars" title="Sync calendars" onClick={syncGoogle}>↻</button>
+            <button className="secondary icon-button" aria-label="Sync calendars" title="Sync calendars" onClick={syncGoogle}><span className="material-symbols-rounded" aria-hidden="true">sync</span></button>
             <button className="secondary icon-button" aria-label={showCalendars ? "Hide calendars" : "Show calendars"} title={showCalendars ? "Hide calendars" : "Show calendars"} onClick={() => setShowCalendars((current) => !current)}>
-              ☷
+              <span className="material-symbols-rounded" aria-hidden="true">{showCalendars ? "view_list" : "tune"}</span>
             </button>
           </div>
         </div>
         <div className="toolbar">
-          <button className="secondary icon-button" aria-label="Go to today" title="Today" onClick={() => setDate(localDateKey(new Date()))}>●</button>
-          <button className="secondary icon-button" aria-label="Previous period" title="Previous period" onClick={() => moveDate(-1)}>‹</button>
-          <button className="secondary icon-button" aria-label="Next period" title="Next period" onClick={() => moveDate(1)}>›</button>
+          <button className="secondary icon-button" aria-label="Go to today" title="Today" onClick={() => setDate(localDateKey(new Date()))}><span className="material-symbols-rounded" aria-hidden="true">today</span></button>
+          <button className="secondary icon-button" aria-label="Previous period" title="Previous period" onClick={() => moveDate(-1)}><span className="material-symbols-rounded" aria-hidden="true">chevron_left</span></button>
+          <button className="secondary icon-button" aria-label="Next period" title="Next period" onClick={() => moveDate(1)}><span className="material-symbols-rounded" aria-hidden="true">chevron_right</span></button>
           <input aria-label="Select date" type="date" value={date} onChange={(event) => setDate(event.target.value)} />
           <select aria-label="Calendar view" value={view} onChange={(event) => setView(event.target.value as ViewMode)}>
             <option value="day">Day</option>

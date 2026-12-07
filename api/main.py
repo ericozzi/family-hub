@@ -21,7 +21,7 @@ from .google_sync import sync_all_connections, sync_source_by_channel
 from .google_directory import is_group_member, sync_directory_users
 from .secrets import encrypt_secret
 
-app = FastAPI(title="Household Hub API")
+app = FastAPI(title="Family Hub API")
 logger = logging.getLogger(__name__)
 GOOGLE_SIGN_IN_SCOPES = [
     "openid",
@@ -117,16 +117,16 @@ async def google_callback(request: Request, code: str | None = None, state: str 
     email = (profile.get("email") or "").strip().lower()
     domain = os.getenv("ALLOWED_DOMAIN", "example.com").strip().lower()
     if not email or profile.get("verified_email") is not True or not email.endswith(f"@{domain}"):
-        raise HTTPException(403, f"Only verified Google accounts from {domain} may access Household Hub.")
+        raise HTTPException(403, f"Only verified Google accounts from {domain} may access Family Hub.")
     try:
         allowed = is_group_member(email)
     except RuntimeError as error:
         raise HTTPException(503, str(error)) from error
     except Exception as error:
         logger.warning("Google group membership lookup failed: %s: %s", type(error).__name__, str(error))
-        raise HTTPException(503, "Unable to verify Household Hub group membership.") from error
+        raise HTTPException(503, "Unable to verify Family Hub group membership.") from error
     if not allowed:
-        raise HTTPException(403, "Only members of the household access group may access Household Hub.")
+        raise HTTPException(403, "Only members of the household access group may access Family Hub.")
     admin_email = os.getenv("ADMIN_EMAIL", "").strip().lower()
     with connection() as conn:
         row = conn.execute(
@@ -316,7 +316,7 @@ def _send_secret_santa_emails(assignments: list[dict[str, str]], user_message: s
     with smtplib.SMTP(host, port, timeout=30) as client:
         for assignment in assignments:
             message = EmailMessage()
-            message["Subject"] = "Household Hub Secret Santa"
+            message["Subject"] = "Family Hub Secret Santa"
             message["From"] = sender
             message["To"] = assignment["email"]
             message.set_content(_secret_santa_email_body(assignment, user_message))

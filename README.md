@@ -1,6 +1,6 @@
-# Household Hub
+# Family Hub
 
-Household Hub is a mobile-first, self-hosted shared calendar foundation.
+Family Hub is a mobile-first, self-hosted shared calendar foundation.
 This implementation covers the first two plan phases:
 
 - Phase 1: Docker/Portainer foundation, PostgreSQL schema, health checks,
@@ -45,7 +45,7 @@ the Cloudflare origin can use the `app` service name. Set `APP_URL`,
 `COOKIE_SECURE=true`, `GOOGLE_AUTH_REDIRECT_URI`, and `GOOGLE_REDIRECT_URI`
 to the HTTPS hostname before using Google OAuth. Keep the token secret.
 
-The default database schema creates a workspace named `Household Hub`, an
+The default database schema creates a workspace named `Family Hub`, an
 `Everyone` person, and the user account tables. Users sign in with Google;
 only verified accounts from `ALLOWED_DOMAIN` are allowed. `ADMIN_EMAIL`
 identifies the administrator; other allowed accounts are normal users.
