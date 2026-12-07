@@ -41,6 +41,7 @@ type TaskItem = {
 
 type Person = { id: string; name: string };
 type Weather = {
+  location: string;
   timezone: string;
   current: {
     temperature: number;
@@ -124,6 +125,9 @@ export default function Dashboard({ role }: { role: UserRole }) {
   const [weatherStatus, setWeatherStatus] = useState("Finding your location...");
   const [showWeather, setShowWeather] = useState(false);
   const [syncingUsers, setSyncingUsers] = useState(false);
+  const [syncingCalendars, setSyncingCalendars] = useState(false);
+  const [showAppLauncher, setShowAppLauncher] = useState(false);
+  const [showAdmin, setShowAdmin] = useState(false);
   const [showSecretSanta, setShowSecretSanta] = useState(false);
   const [darkMode, setDarkMode] = useState<boolean | null>(null);
 
@@ -302,6 +306,7 @@ export default function Dashboard({ role }: { role: UserRole }) {
   }
 
   async function syncGoogle() {
+    setSyncingCalendars(true);
     setMessage("Synchronizing Google Calendars...");
     const response = await fetch("/api/google/sync", { method: "POST" });
     const result = await response.json();
@@ -310,6 +315,7 @@ export default function Dashboard({ role }: { role: UserRole }) {
       : result.error ?? "Unable to synchronize Google Calendars.");
     await loadCalendars();
     await loadEvents();
+    setSyncingCalendars(false);
   }
 
   async function syncGoogleUsers() {
@@ -368,6 +374,32 @@ export default function Dashboard({ role }: { role: UserRole }) {
       document.body.style.overflow = "";
     };
   }, [showWeather]);
+
+  useEffect(() => {
+    if (!showAppLauncher) return;
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setShowAppLauncher(false);
+    };
+    document.addEventListener("keydown", closeOnEscape);
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.removeEventListener("keydown", closeOnEscape);
+      document.body.style.overflow = "";
+    };
+  }, [showAppLauncher]);
+
+  useEffect(() => {
+    if (!showAdmin) return;
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setShowAdmin(false);
+    };
+    document.addEventListener("keydown", closeOnEscape);
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.removeEventListener("keydown", closeOnEscape);
+      document.body.style.overflow = "";
+    };
+  }, [showAdmin]);
 
   useEffect(() => {
     const refreshCalendar = () => {
@@ -430,7 +462,7 @@ export default function Dashboard({ role }: { role: UserRole }) {
   function renderWeather() {
     return <section className="card weather-card">
       <div className="section-heading">
-        <div><p className="eyebrow">Local forecast</p><p className="muted">{weather?.timezone ?? "Current location"}</p></div>
+        <div><p className="eyebrow">Local forecast</p><p className="muted">{weather?.location ?? "Current location"}{weather ? ` · ${weather.timezone}` : ""}</p></div>
         <div className="actions">
           <button type="button" className="secondary icon-button" aria-label="Refresh forecast" title="Refresh forecast" onClick={refreshWeather}><span className="material-symbols-rounded" aria-hidden="true">refresh</span></button>
           <button type="button" className="secondary icon-button" aria-label="Close weather forecast" title="Close" onClick={() => setShowWeather(false)}><span className="material-symbols-rounded" aria-hidden="true">close</span></button>
@@ -440,7 +472,7 @@ export default function Dashboard({ role }: { role: UserRole }) {
         <>
           <div className="weather-current">
             <div className="weather-temperature">{Math.round(weather.current.temperature)}°</div>
-            <div><strong>{weather.current.description}</strong><p className="muted">Feels like {Math.round(weather.current.feelsLike)}° · {weather.timezone}</p></div>
+            <div><strong>{weather.current.description}</strong><p className="muted">Feels like {Math.round(weather.current.feelsLike)}° · {weather.location}</p></div>
           </div>
           <div className="weather-details">
             <span>Humidity <strong>{weather.current.humidity}%</strong></span>
@@ -529,12 +561,85 @@ export default function Dashboard({ role }: { role: UserRole }) {
             <span>{weather ? `${Math.round(weather.current.temperature)}°` : "Weather"}</span>
             {weather && <small>{weather.current.description}</small>}
           </button>
+          <button
+            type="button"
+            className="secondary icon-button"
+            aria-expanded={showAppLauncher}
+            aria-controls="app-launcher-dialog"
+            aria-label="Open app launcher"
+            title="Open app launcher"
+            onClick={() => setShowAppLauncher(true)}
+          >
+            <span className="material-symbols-rounded" aria-hidden="true">apps</span>
+          </button>
           <button type="button" className="secondary icon-button" aria-label={darkMode ? "Use light theme" : "Use dark theme"} title={darkMode ? "Use light theme" : "Use dark theme"} onClick={() => setDarkMode((current) => !current)} disabled={darkMode === null}>
             <span className="material-symbols-rounded" aria-hidden="true">{darkMode ? "light_mode" : "dark_mode"}</span>
           </button>
           <form action="/api/auth/logout" method="post"><button className="secondary icon-button" aria-label="Sign out" title="Sign out"><span className="material-symbols-rounded" aria-hidden="true">logout</span></button></form>
         </div>
       </header>
+      {showAppLauncher && <div className="mini-app-overlay" onMouseDown={() => setShowAppLauncher(false)}>
+        <div
+          id="app-launcher-dialog"
+          className="mini-app-dialog app-launcher-dialog"
+          role="dialog"
+          aria-modal="true"
+          aria-label="App launcher"
+          onMouseDown={(event) => event.stopPropagation()}
+        >
+          <section className="card">
+            <div className="section-heading">
+              <p className="eyebrow">Apps</p>
+              <button type="button" className="secondary icon-button" aria-label="Close app launcher" title="Close" onClick={() => setShowAppLauncher(false)}>
+                <span className="material-symbols-rounded" aria-hidden="true">close</span>
+              </button>
+            </div>
+            <button type="button" className="app-launcher" onClick={() => {
+              setShowAppLauncher(false);
+              setShowSecretSanta(true);
+            }}>
+              <span className="material-symbols-rounded" aria-hidden="true">mail</span>
+              <span>Secret Santa</span>
+            </button>
+            {role === "admin" && <button type="button" className="app-launcher" onClick={() => {
+              setShowAppLauncher(false);
+              setShowAdmin(true);
+            }}>
+              <span className="material-symbols-rounded" aria-hidden="true">admin_panel_settings</span>
+              <span>Admin</span>
+            </button>}
+          </section>
+        </div>
+      </div>}
+      {showAdmin && <div className="mini-app-overlay" onMouseDown={() => setShowAdmin(false)}>
+        <div
+          id="admin-dialog"
+          className="mini-app-dialog admin-dialog"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="admin-dialog-title"
+          onMouseDown={(event) => event.stopPropagation()}
+        >
+          <section className="card">
+            <div className="section-heading">
+              <div><p className="eyebrow">Admin</p><h2 id="admin-dialog-title">Family Hub administration</h2></div>
+              <button type="button" className="secondary icon-button" aria-label="Close admin panel" title="Close" onClick={() => setShowAdmin(false)}>
+                <span className="material-symbols-rounded" aria-hidden="true">close</span>
+              </button>
+            </div>
+            <div className="admin-actions">
+              <button type="button" className="secondary" onClick={() => void syncGoogleUsers()} disabled={syncingUsers}>
+                <span className="material-symbols-rounded" aria-hidden="true">sync</span>
+                {syncingUsers ? "Syncing users..." : "Sync users"}
+              </button>
+              <button type="button" className="secondary" onClick={() => void syncGoogle()} disabled={syncingCalendars}>
+                <span className="material-symbols-rounded" aria-hidden="true">sync</span>
+                {syncingCalendars ? "Syncing calendars..." : "Sync calendar events"}
+              </button>
+            </div>
+          </section>
+        </div>
+      </div>}
       {showWeather && <div className="mini-app-overlay" onMouseDown={() => setShowWeather(false)}>
         <div
           id="weather-dialog"
@@ -547,19 +652,6 @@ export default function Dashboard({ role }: { role: UserRole }) {
           {renderWeather()}
         </div>
       </div>}
-      <nav className="app-bar" aria-label="Mini apps">
-        <span className="app-bar-label">Apps</span>
-        <button
-          type="button"
-          className="app-launcher"
-          aria-expanded={showSecretSanta}
-          aria-controls="secret-santa-dialog"
-          onClick={() => setShowSecretSanta(true)}
-        >
-          <span className="material-symbols-rounded" aria-hidden="true">mail</span>
-          <span>Secret Santa</span>
-        </button>
-      </nav>
       {showSecretSanta && <div className="mini-app-overlay" onMouseDown={() => setShowSecretSanta(false)}>
         <div
           id="secret-santa-dialog"
@@ -574,13 +666,26 @@ export default function Dashboard({ role }: { role: UserRole }) {
       </div>}
       {message && <p className="notice">{message}</p>}
       <MarkdownMiniApp role={role} />
-      <section className="card task-card">
+      <section className="schedule-group">
+        <section className="card schedule-controls">
+          <div className="toolbar">
+            <button className="secondary icon-button" aria-label="Go to today" title="Today" onClick={() => setDate(localDateKey(new Date()))}><span className="material-symbols-rounded" aria-hidden="true">today</span></button>
+            <button className="secondary icon-button" aria-label="Previous period" title="Previous period" onClick={() => moveDate(-1)}><span className="material-symbols-rounded" aria-hidden="true">chevron_left</span></button>
+            <button className="secondary icon-button" aria-label="Next period" title="Next period" onClick={() => moveDate(1)}><span className="material-symbols-rounded" aria-hidden="true">chevron_right</span></button>
+            <input aria-label="Select date" type="date" value={date} onChange={(event) => setDate(event.target.value)} />
+            <select aria-label="Calendar view" value={view} onChange={(event) => setView(event.target.value as ViewMode)}>
+              <option value="day">Day</option>
+              <option value="week">Week</option>
+              <option value="month">Month</option>
+              <option value="agenda">Agenda</option>
+            </select>
+            <strong>{view === "day" ? formattedDate : `${range.from} to ${range.to}`}</strong>
+          </div>
+        </section>
+        <section className="card task-card">
         <div className="section-heading">
           <div><p className="eyebrow">Household tasks</p><p className="muted">Daily, weekly, and rotating assignments for {formattedDate}.</p></div>
           <div className="actions">
-            {role === "admin" && <button type="button" className="secondary icon-button" aria-label="Sync Google users" title="Sync Google users" onClick={() => void syncGoogleUsers()} disabled={syncingUsers}>
-              <span className="material-symbols-rounded" aria-hidden="true">sync</span>
-            </button>}
             <button type="button" className="secondary icon-button create-task-button" aria-label={showTaskForm ? "Cancel new task" : "Create new task"} title={showTaskForm ? "Cancel" : "Create new task"} onClick={() => setShowTaskForm((current) => !current)}>
               <span className="material-symbols-rounded" aria-hidden="true">{showTaskForm ? "close" : "add"}</span>
             </button>
@@ -660,30 +765,16 @@ export default function Dashboard({ role }: { role: UserRole }) {
         </div>
         {activeTasks.length === 0 ? <p className="empty">{tasks.length === 0 ? "No jobs assigned for this day." : `No jobs for ${activeTab?.label ?? "this person"}.`}</p> :
           <div className="task-list" role="tabpanel">{activeTasks.map(renderTask)}</div>}
-      </section>
-      <section className="card calendar-card">
+        </section>
+        <section className="card calendar-card">
         <div className="section-heading calendar-heading">
           <div><p className="eyebrow">Calendar</p><span className="muted">{events.length} events</span></div>
           <div className="actions">
             {calendars.length === 0 && <a className="button secondary" href="/api/google/connect">Connect Google Calendar</a>}
-            <button className="secondary icon-button" aria-label="Sync calendars" title="Sync calendars" onClick={syncGoogle}><span className="material-symbols-rounded" aria-hidden="true">sync</span></button>
             <button className="secondary icon-button" aria-label={showCalendars ? "Hide calendars" : "Show calendars"} title={showCalendars ? "Hide calendars" : "Show calendars"} onClick={() => setShowCalendars((current) => !current)}>
               <span className="material-symbols-rounded" aria-hidden="true">{showCalendars ? "view_list" : "tune"}</span>
             </button>
           </div>
-        </div>
-        <div className="toolbar">
-          <button className="secondary icon-button" aria-label="Go to today" title="Today" onClick={() => setDate(localDateKey(new Date()))}><span className="material-symbols-rounded" aria-hidden="true">today</span></button>
-          <button className="secondary icon-button" aria-label="Previous period" title="Previous period" onClick={() => moveDate(-1)}><span className="material-symbols-rounded" aria-hidden="true">chevron_left</span></button>
-          <button className="secondary icon-button" aria-label="Next period" title="Next period" onClick={() => moveDate(1)}><span className="material-symbols-rounded" aria-hidden="true">chevron_right</span></button>
-          <input aria-label="Select date" type="date" value={date} onChange={(event) => setDate(event.target.value)} />
-          <select aria-label="Calendar view" value={view} onChange={(event) => setView(event.target.value as ViewMode)}>
-            <option value="day">Day</option>
-            <option value="week">Week</option>
-            <option value="month">Month</option>
-            <option value="agenda">Agenda</option>
-          </select>
-          <strong>{view === "day" ? formattedDate : `${range.from} to ${range.to}`}</strong>
         </div>
         {showCalendars && <div className="calendar-settings">
           <div className="section-heading">
@@ -710,6 +801,7 @@ export default function Dashboard({ role }: { role: UserRole }) {
             <h3>{dateFromKey(day).toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" })}</h3>
             <div className="event-list">{(groupedEvents.get(day) ?? []).map(renderEvent)}</div>
           </section>)}</div>}
+        </section>
       </section>
       <p className="footer-note">Google Calendar aggregation is read-only. Calendar visibility is saved for this workspace.</p>
     </main>

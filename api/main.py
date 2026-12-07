@@ -677,14 +677,35 @@ async def weather(latitude: float | None = None, longitude: float | None = None)
               "daily": "weather_code,temperature_2m_max,temperature_2m_min", "temperature_unit": "fahrenheit",
               "wind_speed_unit": "mph", "timezone": "auto", "forecast_days": 5}
     try:
-        async with httpx.AsyncClient() as client:
+        async with httpx.AsyncClient(headers={"User-Agent": "FamilyHub/1.0"}) as client:
             response = await client.get("https://api.open-meteo.com/v1/forecast", params=params)
             response.raise_for_status()
             data = response.json()
+            location_response = await client.get(
+                "https://nominatim.openstreetmap.org/reverse",
+                params={
+                    "lat": latitude,
+                    "lon": longitude,
+                    "format": "jsonv2",
+                    "zoom": 10,
+                    "addressdetails": 1,
+                    "accept-language": "en",
+                },
+            )
+            location_response.raise_for_status()
+            address = location_response.json().get("address", {})
     except httpx.HTTPError as error:
         raise HTTPException(502, "Unable to load weather right now.") from error
+    location = (
+        address.get("city")
+        or address.get("town")
+        or address.get("village")
+        or address.get("municipality")
+        or address.get("county")
+        or data["timezone"]
+    )
     current = data["current"]
-    return {"timezone": data["timezone"], "current": {
+    return {"location": location, "timezone": data["timezone"], "current": {
         "temperature": current["temperature_2m"], "feelsLike": current["apparent_temperature"],
         "humidity": current["relative_humidity_2m"], "windSpeed": current["wind_speed_10m"],
         "description": WEATHER.get(current["weather_code"], "Unknown conditions")},
