@@ -95,6 +95,8 @@ CREATE TABLE IF NOT EXISTS task_instances (
   status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'completed', 'skipped')),
   completed_at TIMESTAMPTZ,
   completed_by TEXT,
+  paid_at TIMESTAMPTZ,
+  paid_by TEXT,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   UNIQUE (template_id, due_date)
 );
@@ -117,6 +119,13 @@ CREATE TABLE IF NOT EXISTS task_history (
   new_assigned_person_id UUID REFERENCES people(id) ON DELETE SET NULL,
   person_id UUID REFERENCES people(id) ON DELETE SET NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS task_notes_documents (
+  workspace_id UUID PRIMARY KEY REFERENCES workspaces(id) ON DELETE CASCADE,
+  content TEXT NOT NULL DEFAULT '',
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_by UUID REFERENCES users(id) ON DELETE SET NULL
 );
 
 CREATE TABLE IF NOT EXISTS secret_santa_rounds (

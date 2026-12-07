@@ -10,6 +10,8 @@ from typing import Annotated
 from urllib.parse import urlencode
 
 import httpx
+import docker
+from docker.errors import DockerException
 from fastapi import Cookie, FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, RedirectResponse
 from google_auth_oauthlib.flow import Flow
@@ -70,6 +72,35 @@ def auth_session(family_hub_session: Annotated[str | None, Cookie()] = None):
     session = verify_session(family_hub_session)
     return {"authenticated": bool(session), "email": session.email if session else None,
             "role": session.role if session else None}
+
+
+@app.get("/api/apps")
+def get_apps(family_hub_session: Annotated[str | None, Cookie()] = None):
+    current_session(family_hub_session)
+    try:
+        containers = docker.from_env().containers.list(filters={"label": "family-hub.app=true"})
+    except DockerException as error:
+        logger.warning("Docker app discovery unavailable: %s", error)
+        return {"apps": []}
+    apps = []
+    for container in containers:
+        labels = container.labels
+        url = labels.get("family-hub.app.url", "").strip()
+        if not (url.startswith("/") or url.startswith("http://") or url.startswith("https://")):
+            continue
+        try:
+            order = int(labels.get("family-hub.app.order", "1000") or "1000")
+        except ValueError:
+            order = 1000
+        apps.append({
+            "id": container.id[:12],
+            "name": labels.get("family-hub.app.name", "").strip() or container.name.lstrip("/"),
+            "url": url,
+            "icon": labels.get("family-hub.app.icon", "apps").strip() or "apps",
+            "order": order,
+        })
+    apps.sort(key=lambda app: (app["order"], app["name"].lower()))
+    return {"apps": apps}
 
 
 @app.get("/api/preview/users")
@@ -247,6 +278,30 @@ def put_markdown(body: MarkdownBody, family_hub_session: Annotated[str | None, C
     with connection() as conn:
         row = conn.execute(
             """INSERT INTO markdown_documents(workspace_id,content,updated_by) VALUES(%s,%s,%s)
+               ON CONFLICT(workspace_id) DO UPDATE SET content=EXCLUDED.content,
+                 updated_by=EXCLUDED.updated_by,updated_at=now()
+               RETURNING content,updated_at""", (WORKSPACE_ID, body.content, session.user_id)).fetchone()
+    return {"content": row[0], "updatedAt": row[1], "canEdit": True}
+
+
+@app.get("/api/task-notes")
+def get_task_notes(family_hub_session: Annotated[str | None, Cookie()] = None):
+    session = current_session(family_hub_session)
+    with connection() as conn:
+        row = conn.execute("SELECT content,updated_at FROM task_notes_documents WHERE workspace_id=%s", (WORKSPACE_ID,)).fetchone()
+    return {"content": row[0] if row else "", "updatedAt": row[1] if row else None, "canEdit": session.role == "admin"}
+
+
+@app.put("/api/task-notes")
+def put_task_notes(body: MarkdownBody, family_hub_session: Annotated[str | None, Cookie()] = None):
+    session = current_session(family_hub_session)
+    if session.role != "admin":
+        raise HTTPException(403, "Administrator access required")
+    if len(body.content) > 200_000:
+        raise HTTPException(413, "Markdown content must be 200,000 characters or fewer")
+    with connection() as conn:
+        row = conn.execute(
+            """INSERT INTO task_notes_documents(workspace_id,content,updated_by) VALUES(%s,%s,%s)
                ON CONFLICT(workspace_id) DO UPDATE SET content=EXCLUDED.content,
                  updated_by=EXCLUDED.updated_by,updated_at=now()
                RETURNING content,updated_at""", (WORKSPACE_ID, body.content, session.user_id)).fetchone()
@@ -698,6 +753,123 @@ class TaskUpdate(BaseModel):
     assignedPersonId: str | None = None
     signupPersonId: str | None = None
     withdrawPersonId: str | None = None
+
+
+class TaskRewardPayment(BaseModel):
+    paid: bool
+
+
+class UserRoleUpdate(BaseModel):
+    role: str
+
+
+@app.get("/api/admin/users")
+def admin_users(family_hub_session: Annotated[str | None, Cookie()] = None):
+    session = current_session(family_hub_session)
+    if session.role != "admin":
+        raise HTTPException(403, "Administrator access required")
+    with connection() as conn:
+        rows = conn.execute(
+            """SELECT id,email,display_name,role,active,group_member,last_login_at
+               FROM users ORDER BY lower(display_name),lower(email)"""
+        ).fetchall()
+    return {"users": [{
+        "id": str(row[0]), "email": row[1], "name": row[2], "role": row[3],
+        "active": row[4], "groupMember": row[5], "lastLoginAt": row[6],
+        "current": str(row[0]) == session.user_id,
+    } for row in rows]}
+
+
+@app.patch("/api/admin/users/{user_id}")
+def update_admin_user(user_id: str, body: UserRoleUpdate,
+                      family_hub_session: Annotated[str | None, Cookie()] = None):
+    session = current_session(family_hub_session)
+    if session.role != "admin":
+        raise HTTPException(403, "Administrator access required")
+    if body.role not in {"admin", "user"}:
+        raise HTTPException(400, "role must be admin or user")
+    with connection() as conn:
+        target = conn.execute("SELECT id,role FROM users WHERE id=%s", (user_id,)).fetchone()
+        if not target:
+            raise HTTPException(404, "User not found")
+        if target[1] == "admin" and body.role == "user":
+            admin_count = conn.execute("SELECT count(*) FROM users WHERE role='admin'").fetchone()[0]
+            if admin_count <= 1:
+                raise HTTPException(400, "At least one administrator is required")
+        row = conn.execute(
+            "UPDATE users SET role=%s WHERE id=%s RETURNING id,email,display_name,role,active,group_member,last_login_at",
+            (body.role, user_id),
+        ).fetchone()
+    return {"user": {
+        "id": str(row[0]), "email": row[1], "name": row[2], "role": row[3],
+        "active": row[4], "groupMember": row[5], "lastLoginAt": row[6],
+        "current": str(row[0]) == session.user_id,
+    }}
+
+
+@app.get("/api/admin/task-rewards")
+def get_task_rewards(request: Request, family_hub_session: Annotated[str | None, Cookie()] = None):
+    session = current_session(family_hub_session)
+    if session.role != "admin":
+        raise HTTPException(403, "Administrator access required")
+    try:
+        start = date.fromisoformat(request.query_params.get("from") or "")
+        end = date.fromisoformat(request.query_params.get("to") or "")
+    except ValueError as error:
+        raise HTTPException(400, "from and to must be YYYY-MM-DD") from error
+    if start > end:
+        raise HTTPException(400, "from must be on or before to")
+    with connection() as conn:
+        rows = conn.execute(
+            """SELECT i.id,i.due_date,t.title,t.reward_cents,p.id,p.name,
+                      i.completed_at,i.completed_by,i.paid_at,i.paid_by
+               FROM task_instances i
+               JOIN task_templates t ON t.id=i.template_id
+               LEFT JOIN people p ON p.id=i.assigned_person_id
+               WHERE t.workspace_id=%s AND i.status='completed'
+                 AND t.reward_cents IS NOT NULL AND i.due_date BETWEEN %s AND %s
+               ORDER BY i.paid_at NULLS FIRST,i.due_date,p.name,t.title""",
+            (WORKSPACE_ID, start, end),
+        ).fetchall()
+    tasks = [{
+        "id": str(row[0]), "dueDate": row[1], "title": row[2], "rewardCents": row[3],
+        "personId": str(row[4]) if row[4] else None, "personName": row[5] or "Unassigned",
+        "completedAt": row[6], "completedBy": row[7], "paidAt": row[8], "paidBy": row[9],
+    } for row in rows]
+    totals: dict[str, dict[str, object]] = {}
+    for task in tasks:
+        key = task["personId"] or "unassigned"
+        total = totals.setdefault(key, {
+            "personId": task["personId"], "personName": task["personName"],
+            "totalCents": 0, "unpaidCents": 0,
+        })
+        total["totalCents"] = int(total["totalCents"]) + int(task["rewardCents"])
+        if task["paidAt"] is None:
+            total["unpaidCents"] = int(total["unpaidCents"]) + int(task["rewardCents"])
+    return {"from": start, "to": end, "tasks": tasks, "totals": list(totals.values())}
+
+
+@app.patch("/api/admin/task-rewards/{task_id}")
+def update_task_reward_payment(task_id: str, body: TaskRewardPayment,
+                               family_hub_session: Annotated[str | None, Cookie()] = None):
+    session = current_session(family_hub_session)
+    if session.role != "admin":
+        raise HTTPException(403, "Administrator access required")
+    with connection() as conn:
+        row = conn.execute(
+            """UPDATE task_instances i
+               SET paid_at=CASE WHEN %s THEN now() ELSE NULL END,
+                   paid_by=CASE WHEN %s THEN %s ELSE NULL END,
+                   updated_at=now()
+               FROM task_templates t
+               WHERE i.id=%s AND i.template_id=t.id AND t.workspace_id=%s
+                 AND i.status='completed' AND t.reward_cents IS NOT NULL
+               RETURNING i.id,i.paid_at,i.paid_by""",
+            (body.paid, body.paid, session.email, task_id, WORKSPACE_ID),
+        ).fetchone()
+    if not row:
+        raise HTTPException(404, "Reward task not found")
+    return {"task": {"id": str(row[0]), "paidAt": row[1], "paidBy": row[2]}}
 
 
 @app.patch("/api/tasks/{task_id}")

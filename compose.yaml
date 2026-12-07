@@ -7,6 +7,8 @@ services:
     env_file: ${ENV_FILE:-.env}
     environment:
       PYTHONUNBUFFERED: "1"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
     expose:
       - "8000"
     depends_on:
@@ -89,6 +91,8 @@ services:
       - ./db/012-google-group-access.sql:/docker-entrypoint-initdb.d/012-google-group-access.sql:ro
       - ./db/013-secret-santa.sql:/docker-entrypoint-initdb.d/013-secret-santa.sql:ro
       - ./db/014-task-scheduling-options.sql:/docker-entrypoint-initdb.d/014-task-scheduling-options.sql:ro
+      - ./db/015-task-reward-payments.sql:/docker-entrypoint-initdb.d/015-task-reward-payments.sql:ro
+      - ./db/016-task-notes-document.sql:/docker-entrypoint-initdb.d/016-task-notes-document.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U familyhub -d familyhub"]
       interval: 10s

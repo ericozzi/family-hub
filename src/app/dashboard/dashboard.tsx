@@ -7,7 +7,6 @@ import SecretSantaMiniApp from "./secret-santa-mini-app";
 
 type UserRole = "admin" | "user";
 
-type ViewMode = "day" | "week" | "month" | "agenda";
 type TaskRecurrence = "once" | "daily" | "weekdays" | "weekends" | "custom";
 type TaskRotation = "none" | "daily" | "weekly";
 type TaskStatusFilter = "all" | "incomplete" | "completed";
@@ -56,6 +55,7 @@ type TaskItem = {
 };
 
 type Person = { id: string; name: string };
+type DiscoveredApp = { id: string; name: string; url: string; icon: string; order: number };
 type Weather = {
   location: string;
   timezone: string;
@@ -89,34 +89,11 @@ function dateFromKey(value: string): Date {
   return new Date(year, month - 1, day, 12);
 }
 
-function rangeFor(dateKey: string, view: ViewMode): { from: string; to: string } {
+function rangeFor(dateKey: string): { from: string; to: string } {
   const date = dateFromKey(dateKey);
-  const from = new Date(date);
   const to = new Date(date);
-  if (view === "day") {
-    to.setDate(to.getDate() + 1);
-  } else if (view === "week") {
-    from.setDate(from.getDate() - from.getDay());
-    to.setTime(from.getTime());
-    to.setDate(to.getDate() + 7);
-  } else if (view === "month") {
-    from.setDate(1);
-    to.setMonth(to.getMonth() + 1, 1);
-  } else {
-    to.setDate(to.getDate() + 7);
-  }
-  return { from: localDateKey(from), to: localDateKey(to) };
-}
-
-function daysBetween(from: string, to: string): string[] {
-  const days: string[] = [];
-  const current = dateFromKey(from);
-  const end = dateFromKey(to);
-  while (current < end) {
-    days.push(localDateKey(current));
-    current.setDate(current.getDate() + 1);
-  }
-  return days;
+  to.setDate(to.getDate() + 1);
+  return { from: dateKey, to: localDateKey(to) };
 }
 
 export default function Dashboard({ role, previewMode = false, previewUserId }: {
@@ -124,7 +101,6 @@ export default function Dashboard({ role, previewMode = false, previewUserId }: 
 }) {
   const router = useRouter();
   const [date, setDate] = useState(localDateKey(new Date()));
-  const [view, setView] = useState<ViewMode>("day");
   const [collapsedAssigneeGroups, setCollapsedAssigneeGroups] = useState<string[]>([]);
   const [showOtherUserTasks, setShowOtherUserTasks] = useState(role === "admin");
   const [taskStatusFilter, setTaskStatusFilter] = useState<TaskStatusFilter>("all");
@@ -155,16 +131,21 @@ export default function Dashboard({ role, previewMode = false, previewUserId }: 
   const [weather, setWeather] = useState<Weather | null>(null);
   const [weatherStatus, setWeatherStatus] = useState("Finding your location...");
   const [showWeather, setShowWeather] = useState(false);
-  const [syncingUsers, setSyncingUsers] = useState(false);
   const [syncingCalendars, setSyncingCalendars] = useState(false);
   const [showAppLauncher, setShowAppLauncher] = useState(false);
+  const [discoveredApps, setDiscoveredApps] = useState<DiscoveredApp[]>([]);
   const [showAdmin, setShowAdmin] = useState(false);
   const [showSecretSanta, setShowSecretSanta] = useState(false);
   const [darkMode, setDarkMode] = useState<boolean | null>(null);
   const taskRequestId = useRef(0);
 
-  const range = rangeFor(date, view);
-  const visibleDays = daysBetween(range.from, range.to);
+  function appIcon(icon: string) {
+    return /^https?:\/\//.test(icon)
+      ? <img src={icon} alt="" />
+      : <span className="material-symbols-rounded" aria-hidden="true">{icon}</span>;
+  }
+
+  const range = rangeFor(date);
   const formattedDate = useMemo(
     () => dateFromKey(date).toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" }),
     [date]
@@ -178,6 +159,11 @@ export default function Dashboard({ role, previewMode = false, previewUserId }: 
   async function loadCalendars() {
     const response = await fetch("/api/calendars", { cache: "no-store" });
     if (response.ok) setCalendars((await response.json()).calendars);
+  }
+
+  async function loadApps() {
+    const response = await fetch("/api/apps", { cache: "no-store" });
+    if (response.ok) setDiscoveredApps((await response.json()).apps);
   }
 
   async function loadTasks() {
@@ -404,22 +390,12 @@ export default function Dashboard({ role, previewMode = false, previewUserId }: 
     setSyncingCalendars(false);
   }
 
-  async function syncGoogleUsers() {
-    setSyncingUsers(true);
-    const response = await fetch("/api/google/users/sync", { method: "POST" });
-    const result = await response.json();
-    setMessage(response.ok
-      ? `Synchronized ${result.active} active Google-domain users.`
-      : result.detail ?? "Unable to synchronize Google-domain users.");
-    setSyncingUsers(false);
-    if (response.ok) await loadTasks();
-  }
-
   useEffect(() => {
     void Promise.all([loadEvents(), loadCalendars(), loadTasks()]);
-  }, [date, view]);
+  }, [date]);
 
   useEffect(() => {
+    void loadApps();
     refreshWeather();
   }, []);
 
@@ -499,20 +475,12 @@ export default function Dashboard({ role, previewMode = false, previewUserId }: 
       window.clearInterval(interval);
       document.removeEventListener("visibilitychange", refreshCalendar);
     };
-  }, [date, view]);
+  }, [date]);
 
   function moveDate(amount: number) {
     const next = dateFromKey(date);
-    if (view === "day") next.setDate(next.getDate() + amount);
-    if (view === "agenda" || view === "week") next.setDate(next.getDate() + amount * 7);
-    if (view === "month") next.setMonth(next.getMonth() + amount);
+    next.setDate(next.getDate() + amount);
     setDate(localDateKey(next));
-  }
-
-  const groupedEvents = new Map<string, EventItem[]>();
-  for (const event of events) {
-    const key = localDateKey(new Date(event.startsAt));
-    groupedEvents.set(key, [...(groupedEvents.get(key) ?? []), event]);
   }
 
   function renderEvent(event: EventItem) {
@@ -638,9 +606,12 @@ export default function Dashboard({ role, previewMode = false, previewUserId }: 
             <span>{weather ? `${Math.round(weather.current.temperature)}°` : "Weather"}</span>
             {weather && <small>{weather.current.description}</small>}
           </button>
+          <button type="button" className="secondary icon-button" aria-label={darkMode ? "Use light theme" : "Use dark theme"} title={darkMode ? "Use light theme" : "Use dark theme"} onClick={() => setDarkMode((current) => !current)} disabled={darkMode === null}>
+            <span className="material-symbols-rounded" aria-hidden="true">{darkMode ? "light_mode" : "dark_mode"}</span>
+          </button>
           <button
             type="button"
-            className="secondary icon-button"
+            className="app-grid-trigger icon-button"
             aria-expanded={showAppLauncher}
             aria-controls="app-launcher-dialog"
             aria-label="Open app launcher"
@@ -648,9 +619,6 @@ export default function Dashboard({ role, previewMode = false, previewUserId }: 
             onClick={() => setShowAppLauncher(true)}
           >
             <span className="material-symbols-rounded" aria-hidden="true">apps</span>
-          </button>
-          <button type="button" className="secondary icon-button" aria-label={darkMode ? "Use light theme" : "Use dark theme"} title={darkMode ? "Use light theme" : "Use dark theme"} onClick={() => setDarkMode((current) => !current)} disabled={darkMode === null}>
-            <span className="material-symbols-rounded" aria-hidden="true">{darkMode ? "light_mode" : "dark_mode"}</span>
           </button>
           <form action="/api/auth/logout" method="post"><button className="secondary icon-button" aria-label="Sign out" title="Sign out"><span className="material-symbols-rounded" aria-hidden="true">logout</span></button></form>
         </div>
@@ -664,27 +632,37 @@ export default function Dashboard({ role, previewMode = false, previewUserId }: 
           aria-label="App launcher"
           onMouseDown={(event) => event.stopPropagation()}
         >
-          <section className="card">
-            <div className="section-heading">
-              <p className="eyebrow">Apps</p>
-              <button type="button" className="secondary icon-button" aria-label="Close app launcher" title="Close" onClick={() => setShowAppLauncher(false)}>
-                <span className="material-symbols-rounded" aria-hidden="true">close</span>
-              </button>
-            </div>
-            <button type="button" className="app-launcher" onClick={() => {
-              setShowAppLauncher(false);
-              setShowSecretSanta(true);
-            }}>
-              <span className="material-symbols-rounded" aria-hidden="true">mail</span>
-              <span>Secret Santa</span>
+          <section className="app-launcher-panel">
+            <button type="button" className="app-launcher-close" aria-label="Close app launcher" title="Close" onClick={() => setShowAppLauncher(false)}>
+              <span className="material-symbols-rounded" aria-hidden="true">close</span>
             </button>
-            {role === "admin" && <button type="button" className="app-launcher" onClick={() => {
-              setShowAppLauncher(false);
-              setShowAdmin(true);
-            }}>
-              <span className="material-symbols-rounded" aria-hidden="true">admin_panel_settings</span>
-              <span>Admin</span>
-            </button>}
+            <div className="app-launcher-grid">
+              <button type="button" className="app-launcher-item" onClick={() => {
+                setShowAppLauncher(false);
+                setShowSecretSanta(true);
+              }}>
+                <span className="app-launcher-icon secret-santa-icon"><img src="/secret-santa.png" alt="" /></span>
+                <span>Secret Santa</span>
+              </button>
+              {discoveredApps.map((app) => <a
+                className="app-launcher-item"
+                href={app.url}
+                key={app.id}
+                target={app.url.startsWith("/") ? undefined : "_blank"}
+                rel={app.url.startsWith("/") ? undefined : "noreferrer"}
+                onClick={() => setShowAppLauncher(false)}
+              >
+                <span className="app-launcher-icon">{appIcon(app.icon)}</span>
+                <span>{app.name}</span>
+              </a>)}
+              {role === "admin" && <button type="button" className="app-launcher-item" onClick={() => {
+                setShowAppLauncher(false);
+                setShowAdmin(true);
+              }}>
+                <span className="app-launcher-icon admin-app-icon">{appIcon("admin_panel_settings")}</span>
+                <span>Admin</span>
+              </button>}
+            </div>
           </section>
         </div>
       </div>}
@@ -709,10 +687,14 @@ export default function Dashboard({ role, previewMode = false, previewUserId }: 
                 <span className="material-symbols-rounded" aria-hidden="true">visibility</span>
                 Preview as non-administrator
               </a>
-              <button type="button" className="secondary" onClick={() => void syncGoogleUsers()} disabled={syncingUsers}>
-                <span className="material-symbols-rounded" aria-hidden="true">sync</span>
-                {syncingUsers ? "Syncing users..." : "Sync users"}
-              </button>
+              <a className="button secondary" href="/dashboard/rewards">
+                <span className="material-symbols-rounded" aria-hidden="true">payments</span>
+                Task rewards report
+              </a>
+              <a className="button secondary" href="/dashboard/users">
+                <span className="material-symbols-rounded" aria-hidden="true">group</span>
+                Manage users
+              </a>
               <button type="button" className="secondary" onClick={() => void syncGoogle()} disabled={syncingCalendars}>
                 <span className="material-symbols-rounded" aria-hidden="true">sync</span>
                 {syncingCalendars ? "Syncing calendars..." : "Sync calendar events"}
@@ -770,13 +752,7 @@ export default function Dashboard({ role, previewMode = false, previewUserId }: 
             <button className="secondary icon-button" aria-label="Previous period" title="Previous period" onClick={() => moveDate(-1)}><span className="material-symbols-rounded" aria-hidden="true">chevron_left</span></button>
             <button className="secondary icon-button" aria-label="Next period" title="Next period" onClick={() => moveDate(1)}><span className="material-symbols-rounded" aria-hidden="true">chevron_right</span></button>
             <input aria-label="Select date" type="date" value={date} onChange={(event) => setDate(event.target.value)} />
-            <select aria-label="Calendar view" value={view} onChange={(event) => setView(event.target.value as ViewMode)}>
-              <option value="day">Day</option>
-              <option value="week">Week</option>
-              <option value="month">Month</option>
-              <option value="agenda">Agenda</option>
-            </select>
-            <strong>{view === "day" ? formattedDate : `${range.from} to ${range.to}`}</strong>
+            <strong>{formattedDate}</strong>
           </div>
         </section>
         <section className="card task-card">
@@ -942,6 +918,14 @@ export default function Dashboard({ role, previewMode = false, previewUserId }: 
             </div>
           </div>}
         </form>}
+        <MarkdownMiniApp
+          role={role}
+          endpoint="/api/task-notes"
+          title="Task notes"
+          className="task-notes-markdown"
+          emptyMessage="No task notes have been added yet."
+          hideHeader
+        />
         {assigneeTaskGroups.length === 0 ? <p className="empty">No jobs assigned for this day.</p> :
           <div className="task-assignee-grid" role="list">
             {assigneeTaskGroups.map((group) => <section className="task-assignee-group" key={group.id} role="listitem">
@@ -982,17 +966,8 @@ export default function Dashboard({ role, previewMode = false, previewUserId }: 
               </label>
             ))}</div>}
         </div>}
-        {events.length === 0 ? <p className="empty">No events in this view. {calendars.length === 0 ? "Connect Google Calendar to get started." : "Enable a calendar or try another date."}</p> :
-          view === "month" ? <div className="month-grid">{visibleDays.map((day) => (
-            <div className="month-day" key={day}><strong>{dateFromKey(day).toLocaleDateString(undefined, { weekday: "short", day: "numeric" })}</strong>
-              {(groupedEvents.get(day) ?? []).map((event) => <div className="month-event" key={event.id} style={{ borderLeftColor: event.color ?? "#2563eb" }}>{event.title}</div>)}
-            </div>
-          ))}</div> :
-          view === "day" ? <div className="event-list">{events.map(renderEvent)}</div> :
-          <div className="agenda-list">{visibleDays.map((day) => <section key={day}>
-            <h3>{dateFromKey(day).toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" })}</h3>
-            <div className="event-list">{(groupedEvents.get(day) ?? []).map(renderEvent)}</div>
-          </section>)}</div>}
+        {events.length === 0 ? <p className="empty">No events on this day. {calendars.length === 0 ? "Connect Google Calendar to get started." : "Enable a calendar or try another date."}</p> :
+          <div className="event-list">{events.map(renderEvent)}</div>}
         </section>
       </section>
       <p className="footer-note">Google Calendar aggregation is read-only. Calendar visibility is saved for this workspace.</p>

@@ -95,16 +95,30 @@ function renderMarkdown(source: string): ReactNode[] {
   return blocks;
 }
 
-type Props = { role: "admin" | "user" };
+type Props = {
+  role: "admin" | "user";
+  endpoint?: string;
+  title?: string;
+  className?: string;
+  emptyMessage?: string;
+  hideHeader?: boolean;
+};
 
-export default function MarkdownMiniApp({ role }: Props) {
+export default function MarkdownMiniApp({
+  role,
+  endpoint = "/api/markdown",
+  title = "Shared notes",
+  className = "card markdown-card",
+  emptyMessage = "No shared markdown has been added yet.",
+  hideHeader = false
+}: Props) {
   const [content, setContent] = useState("");
   const [draft, setDraft] = useState("");
   const [editing, setEditing] = useState(false);
   const [status, setStatus] = useState("Loading...");
 
   useEffect(() => {
-    void fetch("/api/markdown", { cache: "no-store" })
+    void fetch(endpoint, { cache: "no-store" })
       .then(async (response) => {
         const result = await response.json();
         if (!response.ok) throw new Error(result.error ?? "Unable to load markdown.");
@@ -113,11 +127,11 @@ export default function MarkdownMiniApp({ role }: Props) {
         setStatus("");
       })
       .catch((error: Error) => setStatus(error.message));
-  }, []);
+  }, [endpoint]);
 
   async function save() {
     setStatus("Saving...");
-    const response = await fetch("/api/markdown", {
+    const response = await fetch(endpoint, {
       method: "PUT",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ content: draft })
@@ -132,19 +146,24 @@ export default function MarkdownMiniApp({ role }: Props) {
     setStatus("Saved.");
   }
 
-  return <section className="card markdown-card">
-    <div className="section-heading">
-      <div><p className="eyebrow">Shared notes</p></div>
-      {role === "admin" && <button type="button" className="secondary icon-button" aria-label={editing ? "Cancel editing shared notes" : "Edit shared notes"} title={editing ? "Cancel" : "Edit"} onClick={() => { setDraft(content); setEditing((current) => !current); }}>
+  return <section className={className}>
+    {!hideHeader && <div className="section-heading">
+      <div><p className="eyebrow">{title}</p></div>
+      {role === "admin" && <button type="button" className="secondary icon-button" aria-label={editing ? `Cancel editing ${title}` : `Edit ${title}`} title={editing ? "Cancel" : "Edit"} onClick={() => { setDraft(content); setEditing((current) => !current); }}>
         <span className="material-symbols-rounded" aria-hidden="true">{editing ? "close" : "edit"}</span>
       </button>}
-    </div>
+    </div>}
+    {hideHeader && role === "admin" && <div className="markdown-inline-actions">
+      <button type="button" className="secondary icon-button" aria-label={editing ? `Cancel editing ${title}` : `Edit ${title}`} title={editing ? "Cancel" : "Edit"} onClick={() => { setDraft(content); setEditing((current) => !current); }}>
+        <span className="material-symbols-rounded" aria-hidden="true">{editing ? "close" : "edit"}</span>
+      </button>
+    </div>}
     {editing ? <div className="markdown-editor">
-      <textarea aria-label="Shared markdown content" value={draft} onChange={(event) => setDraft(event.target.value)} />
+      <textarea aria-label={`${title} markdown content`} value={draft} onChange={(event) => setDraft(event.target.value)} />
       <div className="markdown-editor-actions">
         <button type="button" className="icon-button" aria-label="Save shared notes" title="Save shared notes" onClick={() => void save()}><span className="material-symbols-rounded" aria-hidden="true">save</span></button>
         {status && <span className="muted">{status}</span>}
       </div>
-    </div> : content ? <div className="markdown-content">{renderMarkdown(content)}</div> : <p className="empty">{status || "No shared markdown has been added yet."}</p>}
+    </div> : content ? <div className="markdown-content">{renderMarkdown(content)}</div> : <p className="empty">{status || emptyMessage}</p>}
   </section>;
 }

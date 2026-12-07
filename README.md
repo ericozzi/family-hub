@@ -140,6 +140,24 @@ the stack environment configuration, and deploy `compose.yaml`. Keep the
 PostgreSQL volume backed up. Do not expose Portainer, PostgreSQL, or Redis
 directly to the public internet.
 
+### App launcher discovery
+
+The API reads running Docker containers with these labels and adds them to the
+dashboard app launcher:
+
+```yaml
+labels:
+  family-hub.app: "true"
+  family-hub.app.name: "Example"
+  family-hub.app.url: "https://example.example.com"
+  family-hub.app.icon: "widgets"
+  family-hub.app.order: "100"
+```
+
+`family-hub.app.url` may also be a path such as `/dashboard/example`. The API
+service mounts the Docker socket to perform discovery; treat that socket as
+privileged access and only deploy this configuration on a trusted host.
+
 ## Development
 
 The application uses Next.js and TypeScript for the frontend, FastAPI and
