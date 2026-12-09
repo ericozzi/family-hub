@@ -4,10 +4,13 @@ import uuid
 import logging
 import random
 import smtplib
+from html import escape
+from io import BytesIO
 from email.message import EmailMessage
 from datetime import date, datetime, timedelta
 from typing import Annotated
 from urllib.parse import urlencode
+from zoneinfo import ZoneInfo
 
 import httpx
 import docker
@@ -16,6 +19,15 @@ from fastapi import Cookie, FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, RedirectResponse
 from google_auth_oauthlib.flow import Flow
 from pydantic import BaseModel, Field
+from reportlab.lib import colors
+from reportlab.lib.enums import TA_CENTER, TA_LEFT
+from reportlab.lib.pagesizes import letter
+from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+from reportlab.lib.units import inch
+from reportlab.graphics.shapes import Drawing, Line, Rect
+from reportlab.pdfgen import canvas
+from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+from pypdf import PdfReader, PdfWriter
 
 from .auth import SESSION_COOKIE, STATE_COOKIE, Session, create_session, verify_session
 from .db import WORKSPACE_ID, connection
@@ -225,6 +237,343 @@ def events(request: Request, family_hub_session: Annotated[str | None, Cookie()]
         ).fetchall()
     return {"events": [{"id": str(r[0]), "title": r[1], "startsAt": r[2], "endsAt": r[3],
                         "allDay": r[4], "calendarName": r[5], "color": r[6], "location": r[7]} for r in rows]}
+
+
+def _group_daily_report_tasks(tasks: list[dict]) -> dict[str, list[dict]]:
+    groups: dict[str, list[dict]] = {}
+    for task in tasks:
+        groups.setdefault(task["ownerName"] or "Unassigned", []).append(task)
+    for owner_tasks in groups.values():
+        owner_tasks.sort(key=_daily_report_task_sort_key)
+    return dict(sorted(groups.items(), key=lambda item: (item[0] == "Unassigned", item[0].lower())))
+
+
+def _daily_report_task_sort_key(task: dict) -> tuple:
+    due_by = task.get("dueBy")
+    preset_order = {"morning": 0, "noon": 1, "afternoon": 2, "dinner": 3, "bedtime": 4}
+    if due_by in preset_order:
+        return preset_order[due_by], "", task["title"].lower()
+    if not due_by:
+        return 5, "", task["title"].lower()
+    try:
+        return 6, date.fromisoformat(due_by), task["title"].lower()
+    except ValueError:
+        return 5, "", task["title"].lower()
+
+
+def _daily_report_data(conn, report_date: date) -> tuple[str, str, list[dict], list[dict]]:
+    workspace = conn.execute(
+        "SELECT name,timezone FROM workspaces WHERE id=%s", (WORKSPACE_ID,)
+    ).fetchone()
+    if not workspace:
+        raise HTTPException(500, "Workspace not found")
+    workspace_name, timezone_name = workspace
+    templates = conn.execute(
+        """SELECT id,title,description,schedule_type,due_date,weekdays,assigned_person_ids,
+                  created_at,reward_cents,required_people,due_by,rotate_on
+           FROM task_templates WHERE workspace_id=%s AND active=true""", (WORKSPACE_ID,)
+    ).fetchall()
+    template_keys = ("id", "title", "description", "schedule_type", "due_date", "weekdays",
+                     "assigned_person_ids", "created_at", "reward_cents", "required_people", "due_by", "rotate_on")
+    template_rows = [dict(zip(template_keys, row)) for row in templates]
+    _ensure_instances(conn.cursor(), template_rows, report_date, report_date + timedelta(days=1))
+    task_rows = conn.execute(
+        """SELECT i.id,i.status,t.title,t.description,t.due_by,t.reward_cents,t.required_people,
+                  p.name
+           FROM task_instances i
+           JOIN task_templates t ON t.id=i.template_id
+           LEFT JOIN people p ON p.id=i.assigned_person_id
+           WHERE t.workspace_id=%s AND i.due_date=%s
+           ORDER BY p.name NULLS FIRST,t.title""",
+        (WORKSPACE_ID, report_date),
+    ).fetchall()
+    tasks = [{
+        "id": str(row[0]), "status": row[1], "title": row[2], "description": row[3],
+        "dueBy": row[4], "rewardCents": row[5], "requiredPeople": row[6],
+        "ownerName": row[7],
+    } for row in task_rows]
+    end_date = report_date + timedelta(days=1)
+    event_rows = conn.execute(
+        """SELECT e.title,e.starts_at,e.ends_at,e.all_day,s.name
+           FROM calendar_events e
+           JOIN calendar_sources s ON s.id=e.source_id
+           JOIN calendar_connections c ON c.id=s.connection_id
+           JOIN workspaces w ON w.id=c.workspace_id
+           WHERE c.workspace_id=%s AND s.visible=true AND e.status!='cancelled'
+             AND ((e.all_day=true AND e.starts_at < (%s::date::timestamp AT TIME ZONE 'UTC')
+                   AND e.ends_at > (%s::date::timestamp AT TIME ZONE 'UTC'))
+               OR (e.all_day=false AND e.starts_at < (%s::date::timestamp AT TIME ZONE w.timezone)
+                   AND e.ends_at > (%s::date::timestamp AT TIME ZONE w.timezone)))
+           ORDER BY e.all_day DESC,e.starts_at""",
+        (WORKSPACE_ID, end_date, report_date, end_date, report_date),
+    ).fetchall()
+    events = [{
+        "title": row[0], "startsAt": row[1], "endsAt": row[2], "allDay": row[3],
+        "calendarName": row[4],
+    } for row in event_rows]
+    return workspace_name, timezone_name, tasks, events
+
+
+def _report_text(value: object) -> str:
+    return str(value).encode("latin-1", "replace").decode("latin-1")
+
+
+def _report_due_by_label(value: str) -> str:
+    if value in TASK_DUE_BY_PRESETS:
+        return value.capitalize()
+    return f"Date: {value}" if value else "Anytime"
+
+
+def _report_paragraph(value: object, style: ParagraphStyle) -> Paragraph:
+    return Paragraph(escape(_report_text(value)).replace("\n", "<br/>"), style)
+
+
+def _report_checkbox(checked: bool = False) -> Drawing:
+    checkbox = Drawing(10, 10)
+    checkbox.add(Rect(1, 1, 8, 8, strokeColor=colors.HexColor("#415f91"),
+                     fillColor=None, strokeWidth=0.9))
+    if checked:
+        checkbox.add(Line(2.5, 5, 4.5, 2.8, strokeColor=colors.HexColor("#415f91"), strokeWidth=1.1))
+        checkbox.add(Line(4.5, 2.8, 7.5, 7, strokeColor=colors.HexColor("#415f91"), strokeWidth=1.1))
+    return checkbox
+
+
+def _report_event_time(event: dict, timezone: ZoneInfo) -> str:
+    if event["allDay"]:
+        return "All day"
+    starts_at = event["startsAt"].astimezone(timezone)
+    ends_at = event["endsAt"].astimezone(timezone)
+    return f"{starts_at:%-I:%M %p} - {ends_at:%-I:%M %p}"
+
+
+def _report_page_header(document: canvas.Canvas, doc) -> None:
+    document.saveState()
+    document.setFillColor(colors.HexColor("#415f91"))
+    document.setFont("Helvetica", 8)
+    document.drawRightString(letter[0] - 0.3 * inch, 0.22 * inch, f"Page {doc.page}")
+    document.restoreState()
+
+
+def _build_daily_report_pdf(
+    report_date: date,
+    workspace_name: str,
+    timezone_name: str,
+    tasks: list[dict],
+    events: list[dict],
+) -> bytes:
+    try:
+        timezone = ZoneInfo(timezone_name)
+    except Exception:
+        timezone = ZoneInfo("UTC")
+    output = BytesIO()
+    document = SimpleDocTemplate(
+        output,
+        pagesize=letter,
+        rightMargin=0.3 * inch,
+        leftMargin=0.3 * inch,
+        topMargin=0.3 * inch,
+        bottomMargin=0.32 * inch,
+        pageCompression=0,
+        title=f"{workspace_name} daily report",
+        author="Family Hub",
+    )
+    styles = getSampleStyleSheet()
+    ink = colors.HexColor("#191b20")
+    muted = colors.HexColor("#44474f")
+    primary = colors.HexColor("#415f91")
+    primary_container = colors.HexColor("#d6e3ff")
+    surface_low = colors.HexColor("#f3f3fa")
+    outline = colors.HexColor("#c4c6cf")
+    completed_fill = colors.HexColor("#edf7ed")
+    skipped_fill = colors.HexColor("#f1f3f4")
+    story = []
+    title_style = ParagraphStyle("ReportTitle", parent=styles["Title"], fontName="Helvetica-Bold",
+                                 fontSize=15, leading=17, alignment=TA_CENTER, textColor=ink, spaceAfter=1)
+    subtitle_style = ParagraphStyle("ReportSubtitle", parent=styles["Normal"], fontSize=7,
+                                    leading=8, alignment=TA_CENTER, textColor=muted)
+    section_style = ParagraphStyle("SectionHeading", parent=styles["Heading2"], fontName="Helvetica-Bold",
+                                   fontSize=8.5, leading=10, textColor=colors.white, alignment=TA_LEFT)
+    owner_style = ParagraphStyle("OwnerHeading", parent=styles["Heading3"], fontName="Helvetica-Bold",
+                                 fontSize=8, leading=9, textColor=colors.HexColor("#284777"))
+    body_style = ParagraphStyle("ReportBody", parent=styles["BodyText"], fontName="Helvetica",
+                                fontSize=7, leading=8, textColor=ink)
+    muted_style = ParagraphStyle("ReportMuted", parent=body_style, fontSize=6.5, leading=7.5, textColor=muted)
+    empty_style = ParagraphStyle("ReportEmpty", parent=body_style, textColor=muted, italic=True)
+
+    title_block = Table([[
+        [_report_paragraph(f"{report_date:%A, %B %-d, %Y}", title_style),
+         _report_paragraph(workspace_name, subtitle_style),
+         _report_paragraph(f"Timezone: {timezone_name}", subtitle_style)],
+    ]], colWidths=[document.width])
+    title_block.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, -1), colors.white),
+        ("BOX", (0, 0), (-1, -1), 0.8, outline),
+        ("LEFTPADDING", (0, 0), (-1, -1), 8),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 8),
+        ("TOPPADDING", (0, 0), (-1, -1), 5),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+    ]))
+    story.extend([title_block, Spacer(1, 5)])
+
+    def section_heading(label: str) -> Table:
+        heading = Table([[_report_paragraph(label, section_style)]], colWidths=[document.width])
+        heading.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, -1), primary),
+            ("LEFTPADDING", (0, 0), (-1, -1), 10),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 10),
+            ("TOPPADDING", (0, 0), (-1, -1), 3),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+        ]))
+        return heading
+
+    story.append(section_heading("JOBS BY OWNER"))
+    grouped_tasks = _group_daily_report_tasks(tasks)
+    if not grouped_tasks:
+        story.append(Table([[_report_paragraph("No jobs scheduled for this day.", empty_style)]],
+                           colWidths=[document.width],
+                           style=TableStyle([("BOX", (0, 0), (-1, -1), 0.6, outline),
+                                             ("BACKGROUND", (0, 0), (-1, -1), surface_low),
+                                             ("PADDING", (0, 0), (-1, -1), 6)])))
+    task_rows = [["", _report_paragraph("Due", muted_style), _report_paragraph("Job", muted_style)]]
+    owner_row_indices: list[int] = []
+    task_row_statuses: list[tuple[int, dict]] = []
+    for owner, owner_tasks in grouped_tasks.items():
+        owner_row_indices.append(len(task_rows))
+        task_rows.append([
+            _report_paragraph(f"{owner} · {len(owner_tasks)} job"
+                              f"{'' if len(owner_tasks) == 1 else 's'}", owner_style),
+            "",
+            "",
+        ])
+        for task in owner_tasks:
+            task_rows.append([
+                _report_checkbox(task.get("status") == "completed"),
+                _report_paragraph(_report_due_by_label(task.get("dueBy")), body_style),
+                _report_paragraph(task.get("title", "Untitled job"), body_style),
+            ])
+            task_row_statuses.append((len(task_rows) - 1, task))
+    if grouped_tasks:
+        task_table = Table(task_rows, colWidths=[0.22 * inch, 0.95 * inch, document.width - 1.17 * inch],
+                           repeatRows=1, splitByRow=1)
+        task_style_commands = [
+            ("BACKGROUND", (0, 0), (-1, 0), surface_low),
+            ("BOX", (0, 0), (-1, -1), 0.6, outline),
+            ("INNERGRID", (0, 0), (-1, -1), 0.35, outline),
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("LEFTPADDING", (0, 0), (-1, -1), 4),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+            ("TOPPADDING", (0, 0), (-1, -1), 2),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+            ("ALIGN", (0, 1), (0, -1), "CENTER"),
+        ]
+        for row_index in owner_row_indices:
+            task_style_commands.extend([
+                ("SPAN", (0, row_index), (-1, row_index)),
+                ("BACKGROUND", (0, row_index), (-1, row_index), primary_container),
+                ("LEFTPADDING", (0, row_index), (-1, row_index), 7),
+                ("TOPPADDING", (0, row_index), (-1, row_index), 3),
+                ("BOTTOMPADDING", (0, row_index), (-1, row_index), 3),
+            ])
+        for row_index, task in task_row_statuses:
+            fill = completed_fill if task.get("status") == "completed" else skipped_fill if task.get("status") == "skipped" else colors.white
+            task_style_commands.append(("BACKGROUND", (0, row_index), (-1, row_index), fill))
+        task_table.setStyle(TableStyle(task_style_commands))
+        story.append(task_table)
+
+    story.extend([Spacer(1, 5), section_heading("CALENDAR EVENTS")])
+    if not events:
+        story.append(Table([[_report_paragraph("No calendar events scheduled for this day.", empty_style)]],
+                           colWidths=[document.width],
+                           style=TableStyle([("BOX", (0, 0), (-1, -1), 0.6, outline),
+                                             ("BACKGROUND", (0, 0), (-1, -1), surface_low),
+                                             ("PADDING", (0, 0), (-1, -1), 6)])))
+    else:
+        event_rows = [[_report_paragraph("Time", muted_style), _report_paragraph("Event", muted_style),
+                       _report_paragraph("Calendar", muted_style)]]
+        for event in events:
+            event_rows.append([
+                _report_paragraph(_report_event_time(event, timezone), body_style),
+                _report_paragraph(event["title"], body_style),
+                _report_paragraph(event["calendarName"], body_style),
+            ])
+        event_table = Table(event_rows, colWidths=[1.15 * inch, 4.55 * inch, document.width - 5.7 * inch],
+                            repeatRows=1, splitByRow=1)
+        event_table.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), surface_low),
+            ("BOX", (0, 0), (-1, -1), 0.6, outline),
+            ("INNERGRID", (0, 0), (-1, -1), 0.35, outline),
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("LEFTPADDING", (0, 0), (-1, -1), 5),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 5),
+            ("TOPPADDING", (0, 0), (-1, -1), 3),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+        ]))
+        story.append(event_table)
+    story.append(Spacer(1, 6))
+    story.append(_report_paragraph(
+        f"Generated {datetime.now(timezone).isoformat(timespec='minutes')}", muted_style
+    ))
+    document.build(story, onFirstPage=_report_page_header, onLaterPages=_report_page_header)
+    return output.getvalue()
+
+
+def _combine_daily_report_pdfs(
+    report_dates: list[date],
+    workspace_name: str,
+    timezone_name: str,
+    daily_reports: list[tuple[list[dict], list[dict]]],
+) -> bytes:
+    writer = PdfWriter()
+    for report_date, (tasks, events) in zip(report_dates, daily_reports):
+        reader = PdfReader(BytesIO(_build_daily_report_pdf(
+            report_date, workspace_name, timezone_name, tasks, events
+        )))
+        for page in reader.pages:
+            writer.add_page(page)
+    output = BytesIO()
+    writer.write(output)
+    return output.getvalue()
+
+
+@app.get("/api/reports/daily.pdf")
+def daily_report(request: Request, family_hub_session: Annotated[str | None, Cookie()] = None):
+    current_session(family_hub_session)
+    report_date_text = request.query_params.get("date") or date.today().isoformat()
+    try:
+        report_date = date.fromisoformat(report_date_text)
+    except ValueError as error:
+        raise HTTPException(400, "date must be YYYY-MM-DD") from error
+    try:
+        day_count = int(request.query_params.get("days", "1"))
+    except ValueError as error:
+        raise HTTPException(400, "days must be a positive integer") from error
+    if not 1 <= day_count <= 31:
+        raise HTTPException(400, "days must be between 1 and 31")
+    report_dates = [report_date + timedelta(days=index) for index in range(day_count)]
+    with connection() as conn:
+        daily_data = [_daily_report_data(conn, current_date) for current_date in report_dates]
+    workspace_name, timezone_name = daily_data[0][:2]
+    if day_count == 1:
+        tasks, events = daily_data[0][2:]
+        content = _build_daily_report_pdf(report_date, workspace_name, timezone_name, tasks, events)
+    else:
+        content = _combine_daily_report_pdfs(
+            report_dates,
+            workspace_name,
+            timezone_name,
+            [(data[2], data[3]) for data in daily_data],
+        )
+    filename = f"family-hub-{report_date.isoformat()}"
+    if day_count > 1:
+        filename += f"-through-{report_dates[-1].isoformat()}"
+    return Response(
+        content=content,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'inline; filename="{filename}.pdf"',
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 @app.get("/api/calendars")

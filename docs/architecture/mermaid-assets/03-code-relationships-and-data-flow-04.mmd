@@ -1,0 +1,10 @@
+flowchart LR
+    UI[Dashboard/task details] --> API[Task endpoints in api/main.py]
+    API --> TT[task_templates]
+    API --> TI[task_instances]
+    API --> TA[task_instance_assignees]
+    API --> TH[task_history]
+    TT -->|date-range request| M[_ensure_instances]
+    M --> TI
+    TI --> UI
+    TI --> RP[Reward report/payment]

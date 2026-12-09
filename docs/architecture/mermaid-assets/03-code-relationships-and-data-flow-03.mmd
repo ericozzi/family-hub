@@ -1,0 +1,15 @@
+flowchart TD
+    C[Google Calendar OAuth] --> CC[calendar_connections]
+    CC --> S[calendar_sources]
+    S --> F{First/full sync?}
+    F -->|yes| L[Google events.list with time window]
+    F -->|incremental| I[Google events.list with syncToken]
+    L --> E[_save_event]
+    I --> E
+    E --> CE[calendar_events upsert]
+    E -->|cancelled| X[Delete matching event]
+    CE --> T[Save sync token and last_synced_at]
+    T --> W[Renew Google watch channel]
+    W --> N[Google notification]
+    N --> V[Validate channel headers]
+    V --> I

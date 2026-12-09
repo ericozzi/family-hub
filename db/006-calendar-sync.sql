@@ -1,0 +1,8 @@
+ALTER TABLE calendar_sources
+  ADD COLUMN IF NOT EXISTS sync_token TEXT,
+  ADD COLUMN IF NOT EXISTS watch_channel_id TEXT,
+  ADD COLUMN IF NOT EXISTS watch_resource_id TEXT,
+  ADD COLUMN IF NOT EXISTS watch_channel_token TEXT,
+  ADD COLUMN IF NOT EXISTS watch_expiration TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS last_synced_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS sync_error TEXT;

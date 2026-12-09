@@ -1,0 +1,16 @@
+sequenceDiagram
+    participant U as User
+    participant A as FastAPI
+    participant G as Google OAuth
+    participant D as Google Directory
+    participant P as PostgreSQL
+
+    U->>A: GET /api/auth/google
+    A-->>U: Google authorization redirect + state cookie
+    U->>G: Authenticate and authorize
+    G-->>A: /api/auth/google/callback?code&state
+    A->>G: Exchange code and fetch profile
+    A->>D: Verify domain group membership
+    D-->>A: Allowed / denied
+    A->>P: Upsert users and people
+    A-->>U: Session cookie + redirect /dashboard

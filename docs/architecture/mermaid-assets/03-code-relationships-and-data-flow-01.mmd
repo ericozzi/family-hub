@@ -1,0 +1,18 @@
+sequenceDiagram
+    participant B as Browser
+    participant N as Next.js app:3000
+    participant A as FastAPI api:8000
+    participant P as PostgreSQL
+
+    B->>N: GET /dashboard
+    N-->>B: Dashboard client bundle
+    B->>N: GET /api/auth/session
+    N->>A: Rewrite /api/auth/session
+    A-->>N: Authenticated role
+    N-->>B: Session JSON
+    B->>N: GET /api/events, /api/tasks, /api/weather
+    N->>A: Rewritten API requests
+    A->>P: SQL queries
+    P-->>A: Rows
+    A-->>N: JSON response
+    N-->>B: JSON response

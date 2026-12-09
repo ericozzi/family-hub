@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
 function inlineMarkdown(value: string): ReactNode[] {
   const tokens = /(`[^`]+`|\[[^\]]+\]\([^)]+\)|\*\*[^*]+\*\*|__[^_]+__|\*[^*]+\*|_[^_]+_)/g;
@@ -116,6 +116,8 @@ export default function MarkdownMiniApp({
   const [draft, setDraft] = useState("");
   const [editing, setEditing] = useState(false);
   const [status, setStatus] = useState("Loading...");
+  const skipBlurSave = useRef(false);
+  const canEdit = role === "admin";
 
   useEffect(() => {
     void fetch(endpoint, { cache: "no-store" })
@@ -129,12 +131,12 @@ export default function MarkdownMiniApp({
       .catch((error: Error) => setStatus(error.message));
   }, [endpoint]);
 
-  async function save() {
+  async function save(source = draft) {
     setStatus("Saving...");
     const response = await fetch(endpoint, {
       method: "PUT",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ content: draft })
+      body: JSON.stringify({ content: source })
     });
     const result = await response.json();
     if (!response.ok) {
@@ -146,24 +148,68 @@ export default function MarkdownMiniApp({
     setStatus("Saved.");
   }
 
+  function beginEditing() {
+    if (!canEdit) return;
+    setDraft(content);
+    setStatus("");
+    setEditing(true);
+  }
+
   return <section className={className}>
     {!hideHeader && <div className="section-heading">
       <div><p className="eyebrow">{title}</p></div>
-      {role === "admin" && <button type="button" className="secondary icon-button" aria-label={editing ? `Cancel editing ${title}` : `Edit ${title}`} title={editing ? "Cancel" : "Edit"} onClick={() => { setDraft(content); setEditing((current) => !current); }}>
-        <span className="material-symbols-rounded" aria-hidden="true">{editing ? "close" : "edit"}</span>
-      </button>}
-    </div>}
-    {hideHeader && role === "admin" && <div className="markdown-inline-actions">
-      <button type="button" className="secondary icon-button" aria-label={editing ? `Cancel editing ${title}` : `Edit ${title}`} title={editing ? "Cancel" : "Edit"} onClick={() => { setDraft(content); setEditing((current) => !current); }}>
-        <span className="material-symbols-rounded" aria-hidden="true">{editing ? "close" : "edit"}</span>
-      </button>
     </div>}
     {editing ? <div className="markdown-editor">
-      <textarea aria-label={`${title} markdown content`} value={draft} onChange={(event) => setDraft(event.target.value)} />
-      <div className="markdown-editor-actions">
-        <button type="button" className="icon-button" aria-label="Save shared notes" title="Save shared notes" onClick={() => void save()}><span className="material-symbols-rounded" aria-hidden="true">save</span></button>
-        {status && <span className="muted">{status}</span>}
-      </div>
-    </div> : content ? <div className="markdown-content">{renderMarkdown(content)}</div> : <p className="empty">{status || emptyMessage}</p>}
+      <textarea
+        autoFocus
+        aria-label={`${title} markdown content`}
+        value={draft}
+        onChange={(event) => setDraft(event.target.value)}
+        onBlur={(event) => {
+          if (skipBlurSave.current) {
+            skipBlurSave.current = false;
+            return;
+          }
+          void save(event.currentTarget.value);
+        }}
+        onKeyDown={(event) => {
+          if (event.key === "Escape") {
+            event.preventDefault();
+            skipBlurSave.current = true;
+            setDraft(content);
+            setEditing(false);
+            setStatus("");
+          }
+        }}
+      />
+      {status && <span className="muted markdown-editor-status">{status}</span>}
+    </div> : content ? <div
+      className={`markdown-content${canEdit ? " markdown-content-editable" : ""}`}
+      role={canEdit ? "button" : undefined}
+      tabIndex={canEdit ? 0 : undefined}
+      aria-label={canEdit ? `Edit ${title}` : undefined}
+      onClick={canEdit ? (event) => {
+        if ((event.target as HTMLElement).closest("a")) return;
+        beginEditing();
+      } : undefined}
+      onKeyDown={canEdit ? (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          beginEditing();
+        }
+      } : undefined}
+    >{renderMarkdown(content)}</div> : <div
+      className={`markdown-empty${canEdit ? " markdown-empty-editable" : ""}`}
+      role={canEdit ? "button" : undefined}
+      tabIndex={canEdit ? 0 : undefined}
+      aria-label={canEdit ? `Add ${title}` : undefined}
+      onClick={canEdit ? beginEditing : undefined}
+      onKeyDown={canEdit ? (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          beginEditing();
+        }
+      } : undefined}
+    >{status || emptyMessage}</div>}
   </section>;
 }

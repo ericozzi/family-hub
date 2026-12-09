@@ -101,10 +101,11 @@ export default function Dashboard({ role, previewMode = false, previewUserId }: 
 }) {
   const router = useRouter();
   const [date, setDate] = useState(localDateKey(new Date()));
-  const [collapsedAssigneeGroups, setCollapsedAssigneeGroups] = useState<string[]>([]);
   const [showOtherUserTasks, setShowOtherUserTasks] = useState(role === "admin");
   const [taskStatusFilter, setTaskStatusFilter] = useState<TaskStatusFilter>("all");
   const [showTaskFilters, setShowTaskFilters] = useState(false);
+  const taskFilterRef = useRef<HTMLDivElement>(null);
+  const [collapsedTaskGroups, setCollapsedTaskGroups] = useState<Set<string>>(new Set());
   const [events, setEvents] = useState<EventItem[]>([]);
   const [tasks, setTasks] = useState<TaskItem[]>([]);
   const [currentUserId, setCurrentUserId] = useState<string | null>(null);
@@ -125,6 +126,9 @@ export default function Dashboard({ role, previewMode = false, previewUserId }: 
   const [people, setPeople] = useState<Person[]>([]);
   const [calendars, setCalendars] = useState<CalendarSource[]>([]);
   const [showCalendars, setShowCalendars] = useState(false);
+  const [showReportDialog, setShowReportDialog] = useState(false);
+  const [reportStartDate, setReportStartDate] = useState(date);
+  const [reportDayCount, setReportDayCount] = useState("1");
   const [showTaskForm, setShowTaskForm] = useState(false);
   const [reassigningTask, setReassigningTask] = useState<TaskItem | null>(null);
   const [message, setMessage] = useState("");
@@ -464,6 +468,51 @@ export default function Dashboard({ role, previewMode = false, previewUserId }: 
   }, [showAdmin]);
 
   useEffect(() => {
+    if (!showTaskFilters) return;
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setShowTaskFilters(false);
+    };
+    const closeWhenOutside = (event: PointerEvent | FocusEvent) => {
+      if (taskFilterRef.current && !taskFilterRef.current.contains(event.target as Node)) {
+        setShowTaskFilters(false);
+      }
+    };
+    document.addEventListener("keydown", closeOnEscape);
+    document.addEventListener("pointerdown", closeWhenOutside);
+    document.addEventListener("focusin", closeWhenOutside);
+    return () => {
+      document.removeEventListener("keydown", closeOnEscape);
+      document.removeEventListener("pointerdown", closeWhenOutside);
+      document.removeEventListener("focusin", closeWhenOutside);
+    };
+  }, [showTaskFilters]);
+
+  useEffect(() => {
+    if (!showReportDialog) return;
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setShowReportDialog(false);
+    };
+    document.addEventListener("keydown", closeOnEscape);
+    return () => document.removeEventListener("keydown", closeOnEscape);
+  }, [showReportDialog]);
+
+  useEffect(() => {
+    if (!showTaskForm && !showCalendars) return;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      setShowTaskForm(false);
+      setShowCalendars(false);
+    };
+    document.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.removeEventListener("keydown", closeOnEscape);
+      document.body.style.overflow = previousOverflow;
+    };
+  }, [showCalendars, showTaskForm]);
+
+  useEffect(() => {
     const refreshCalendar = () => {
       if (document.visibilityState === "visible") {
         void Promise.all([loadEvents(), loadCalendars()]);
@@ -483,6 +532,29 @@ export default function Dashboard({ role, previewMode = false, previewUserId }: 
     setDate(localDateKey(next));
   }
 
+  async function openDailyReports() {
+    const dayCount = Math.min(31, Math.max(1, Number.parseInt(reportDayCount, 10) || 1));
+    const startDate = reportStartDate || date;
+    const reportWindow = window.open("about:blank", "_blank");
+    if (!reportWindow) {
+      setMessage("Your browser blocked the report tab. Allow pop-ups for Family Hub and try again.");
+      return;
+    }
+    setShowReportDialog(false);
+    reportWindow.document.title = "Opening Daily PDF...";
+    try {
+      const reportUrl = `/api/reports/daily.pdf?date=${encodeURIComponent(startDate)}&days=${dayCount}`;
+      const response = await fetch(reportUrl, { credentials: "include", cache: "no-store" });
+      if (!response.ok) throw new Error("Unable to generate the daily report.");
+      const blobUrl = URL.createObjectURL(await response.blob());
+      reportWindow.location.href = blobUrl;
+      window.setTimeout(() => URL.revokeObjectURL(blobUrl), 5 * 60 * 1000);
+    } catch {
+      reportWindow.close();
+      setMessage("Unable to open the daily report. Please try again.");
+    }
+  }
+
   function renderEvent(event: EventItem) {
     return <article className="event" key={event.id} style={{ borderLeftColor: event.color ?? "#2563eb" }}>
       <div className="event-time">{event.allDay ? "All day" : `${new Date(event.startsAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })} - ${new Date(event.endsAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`}</div>
@@ -490,30 +562,42 @@ export default function Dashboard({ role, previewMode = false, previewUserId }: 
     </article>;
   }
 
-  const assigneeTaskGroups = useMemo(() => {
-    const groups = [
-      { id: "unassigned", label: "Unassigned", tasks: [] as TaskItem[] },
-      ...people.map((person) => ({ id: person.id, label: person.name, tasks: [] as TaskItem[] }))
-    ];
-    const groupsById = new Map(groups.map((group) => [group.id, group]));
+  const visibleTasks = useMemo(() => {
     const filteredTasks = tasks.filter((task) => taskStatusFilter === "all"
       || (taskStatusFilter === "completed" ? task.status === "completed" : task.status !== "completed"));
-    for (const task of filteredTasks) {
-      const ownerId = task.assignees.find((person) => !person.isSignup)?.id ?? "unassigned";
-      (groupsById.get(ownerId) ?? groups[0]).tasks.push(task);
+    return filteredTasks
+      .filter((task) => {
+        const ownerId = task.assignees.find((person) => !person.isSignup)?.id;
+        return showOtherUserTasks || !ownerId || ownerId === currentUserId;
+      })
+      .sort((left, right) => {
+        const leftDue = left.dueBy ?? "anytime";
+        const rightDue = right.dueBy ?? "anytime";
+        const leftPreset = DUE_BY_ORDER.indexOf(leftDue as typeof DUE_BY_ORDER[number]);
+        const rightPreset = DUE_BY_ORDER.indexOf(rightDue as typeof DUE_BY_ORDER[number]);
+        const leftOrder = leftPreset >= 0 ? leftPreset : isDueByDate(leftDue) ? DUE_BY_ORDER.length : DUE_BY_ORDER.length - 1;
+        const rightOrder = rightPreset >= 0 ? rightPreset : isDueByDate(rightDue) ? DUE_BY_ORDER.length : DUE_BY_ORDER.length - 1;
+        return leftOrder - rightOrder
+          || (isDueByDate(leftDue) && isDueByDate(rightDue) ? leftDue.localeCompare(rightDue) : 0)
+          || left.title.localeCompare(right.title);
+      });
+  }, [currentUserId, showOtherUserTasks, taskStatusFilter, tasks]);
+
+  const taskGroups = useMemo(() => {
+    const groups = new Map<string, { id: string; label: string; tasks: TaskItem[] }>();
+    for (const task of visibleTasks) {
+      const owner = task.assignees.find((person) => !person.isSignup);
+      const id = owner?.id ?? "unassigned";
+      const group = groups.get(id) ?? { id, label: owner?.name ?? "Unassigned", tasks: [] };
+      group.tasks.push(task);
+      groups.set(id, group);
     }
-    return groups
-      .map((group) => ({
-        ...group,
-        tasks: [...group.tasks].sort((left, right) => {
-          const dueByDifference = DUE_BY_ORDER.indexOf((left.dueBy ?? "anytime") as typeof DUE_BY_ORDER[number])
-            - DUE_BY_ORDER.indexOf((right.dueBy ?? "anytime") as typeof DUE_BY_ORDER[number]);
-          return dueByDifference || left.title.localeCompare(right.title);
-        })
-      }))
-      .filter((group) => showOtherUserTasks || group.id === "unassigned" || group.id === currentUserId)
-      .filter((group) => group.tasks.length > 0);
-  }, [currentUserId, people, showOtherUserTasks, taskStatusFilter, tasks]);
+    return [...groups.values()].sort((left, right) => {
+      if (left.id === "unassigned") return 1;
+      if (right.id === "unassigned") return -1;
+      return left.label.localeCompare(right.label);
+    });
+  }, [visibleTasks]);
 
   function renderWeather() {
     return <section className="card weather-card">
@@ -547,7 +631,8 @@ export default function Dashboard({ role, previewMode = false, previewUserId }: 
 
   function renderTask(task: TaskItem) {
     const signupNames = task.assignees.filter((person) => person.isSignup).map((person) => person.name).join(", ");
-    const hasAssignedOwner = task.assignees.some((person) => !person.isSignup);
+    const owner = task.assignees.find((person) => !person.isSignup);
+    const hasAssignedOwner = Boolean(owner);
     const assignedToCurrentUser = currentUserId !== null
       && task.assignees.some((person) => !person.isSignup && person.id === currentUserId);
     const assignedToOtherUser = hasAssignedOwner && !assignedToCurrentUser;
@@ -580,19 +665,42 @@ export default function Dashboard({ role, previewMode = false, previewUserId }: 
         aria-label={`${task.status === "completed" ? "Completed" : "Incomplete"} ${task.title}`}
         readOnly
       />}
-      <div>
+      <div className="task-item-main">
         <strong>{task.title}</strong>
         {signupNames ? <p className="muted">{signupNames}</p> : !hasAssignedOwner && <p className="muted">No one signed up</p>}
         <p className="muted">{task.assignees.length} of {task.requiredPeople} people{task.rewardCents !== null ? ` · $${(task.rewardCents / 100).toFixed(2)} reward` : ""}{task.dueBy ? ` · Due by ${dueByLabel(task.dueBy)}` : ""}</p>
       </div>
+      <span className="task-due-chip">{dueByLabel(task.dueBy)}</span>
       <span className="material-symbols-rounded task-open-icon" aria-hidden="true">chevron_right</span>
     </article>;
   }
 
   return (
     <main className="app-shell">
+      <nav className="primary-nav" aria-label="Primary navigation">
+        <a className="primary-nav-brand" href="#today" aria-label="Family Hub home">
+          <span className="material-symbols-rounded" aria-hidden="true">home</span>
+          <span>Family Hub</span>
+        </a>
+        <a href="#today" className="primary-nav-item active">
+          <span className="material-symbols-rounded" aria-hidden="true">today</span>
+          <span>Today</span>
+        </a>
+        <a href="#tasks" className="primary-nav-item">
+          <span className="material-symbols-rounded" aria-hidden="true">checklist</span>
+          <span>Tasks</span>
+        </a>
+        <a href="#calendar" className="primary-nav-item">
+          <span className="material-symbols-rounded" aria-hidden="true">calendar_month</span>
+          <span>Calendar</span>
+        </a>
+        <button type="button" className="primary-nav-item primary-nav-more" onClick={() => setShowAppLauncher(true)}>
+          <span className="material-symbols-rounded" aria-hidden="true">apps</span>
+          <span>More</span>
+        </button>
+      </nav>
       <header className="topbar">
-        <div><p className="eyebrow">Family Hub</p></div>
+        <div><p className="eyebrow">Family Hub</p><h1>Today</h1></div>
         <div className="actions">
           <button
             type="button"
@@ -699,6 +807,13 @@ export default function Dashboard({ role, previewMode = false, previewUserId }: 
                 <span className="material-symbols-rounded" aria-hidden="true">sync</span>
                 {syncingCalendars ? "Syncing calendars..." : "Sync calendar events"}
               </button>
+              <button type="button" className="secondary" onClick={() => {
+                setShowAdmin(false);
+                setShowCalendars(true);
+              }}>
+                <span className="material-symbols-rounded" aria-hidden="true">tune</span>
+                Manage visible calendars
+              </button>
             </div>
           </section>
         </div>
@@ -743,23 +858,67 @@ export default function Dashboard({ role, previewMode = false, previewUserId }: 
           <SecretSantaMiniApp onClose={() => setShowSecretSanta(false)} />
         </div>
       </div>}
+      {showReportDialog && <div className="mini-app-overlay daily-report-overlay" onMouseDown={() => setShowReportDialog(false)}>
+        <div className="mini-app-dialog daily-report-dialog" role="dialog" aria-modal="true" aria-labelledby="daily-report-dialog-title" onMouseDown={(event) => event.stopPropagation()}>
+          <section className="card">
+            <div className="section-heading">
+              <div><p className="eyebrow">Daily PDF</p><h2 id="daily-report-dialog-title">Choose report dates</h2></div>
+              <button autoFocus type="button" className="secondary icon-button" aria-label="Close daily report options" title="Close" onClick={() => setShowReportDialog(false)}>
+                <span className="material-symbols-rounded" aria-hidden="true">close</span>
+              </button>
+            </div>
+            <div className="daily-report-quick-actions">
+              <button type="button" className="secondary" onClick={() => { setReportStartDate(localDateKey(new Date())); setReportDayCount("1"); }}>Today</button>
+              <button type="button" className="secondary" onClick={() => { const tomorrow = dateFromKey(date); tomorrow.setDate(tomorrow.getDate() + 1); setReportStartDate(localDateKey(tomorrow)); setReportDayCount("1"); }}>Tomorrow</button>
+              <button type="button" className="secondary" onClick={() => {
+                const tomorrow = dateFromKey(date);
+                tomorrow.setDate(tomorrow.getDate() + 1);
+                setReportStartDate(localDateKey(tomorrow));
+                setReportDayCount("7");
+              }}>Upcoming 7 days</button>
+            </div>
+            <div className="daily-report-range">
+              <label>Start date<input className="daily-report-start-date" type="date" value={reportStartDate} onChange={(event) => setReportStartDate(event.target.value)} /></label>
+              <label>Consecutive days<input type="number" min="1" max="31" value={reportDayCount} onChange={(event) => setReportDayCount(event.target.value)} /></label>
+            </div>
+            <div className="daily-report-actions">
+              <button type="button" className="secondary" onClick={() => setShowReportDialog(false)}>Cancel</button>
+              <button type="button" onClick={() => void openDailyReports()}>Open PDF</button>
+            </div>
+          </section>
+        </div>
+      </div>}
       {message && <p className="notice">{message}</p>}
       <MarkdownMiniApp role={role} />
-      <section className="schedule-group">
-        <section className="card schedule-controls">
+      <section className="schedule-section schedule-controls" id="today">
           <div className="toolbar">
             <button className="secondary icon-button" aria-label="Go to today" title="Today" onClick={() => setDate(localDateKey(new Date()))}><span className="material-symbols-rounded" aria-hidden="true">today</span></button>
             <button className="secondary icon-button" aria-label="Previous period" title="Previous period" onClick={() => moveDate(-1)}><span className="material-symbols-rounded" aria-hidden="true">chevron_left</span></button>
             <button className="secondary icon-button" aria-label="Next period" title="Next period" onClick={() => moveDate(1)}><span className="material-symbols-rounded" aria-hidden="true">chevron_right</span></button>
             <input aria-label="Select date" type="date" value={date} onChange={(event) => setDate(event.target.value)} />
             <strong>{formattedDate}</strong>
+            <button
+              className="button secondary"
+              type="button"
+              onClick={() => {
+                const tomorrow = dateFromKey(date);
+                tomorrow.setDate(tomorrow.getDate() + 1);
+                setReportStartDate(localDateKey(tomorrow));
+                setReportDayCount("1");
+                setShowReportDialog(true);
+              }}
+              title="Open the daily report in a new tab"
+            >
+              <span className="material-symbols-rounded" aria-hidden="true">picture_as_pdf</span>
+              Daily PDF
+            </button>
           </div>
         </section>
-        <section className="card task-card">
+        <section className="schedule-section task-card" id="tasks">
         <div className="section-heading">
           <div><p className="eyebrow">Household tasks</p><p className="muted">Daily, weekly, and rotating assignments for {formattedDate}.</p></div>
           <div className="actions">
-            <div className="task-filter-dropdown">
+            <div className="task-filter-dropdown" ref={taskFilterRef}>
               <button type="button" className="secondary icon-button" aria-label="Task filters" title="Task filters" aria-expanded={showTaskFilters} onClick={() => setShowTaskFilters((current) => !current)}>
                 <svg viewBox="0 0 24 24" height="24" width="24" aria-hidden="true"><path d="M10 18v-2h4v2h-4Zm-4-5v-2h12v2H6ZM3 8V6h18v2H3Z" fill="currentColor" /></svg>
               </button>
@@ -790,7 +949,18 @@ export default function Dashboard({ role, previewMode = false, previewUserId }: 
             </button>
           </div>
         </div>
-        {showTaskForm && <form className="task-form" onSubmit={createTask}>
+        {showTaskForm && <div className="drawer-overlay" onMouseDown={() => setShowTaskForm(false)}>
+          <aside className="drawer-panel task-form-drawer" role="dialog" aria-modal="true" aria-labelledby="task-form-drawer-title" onMouseDown={(event) => event.stopPropagation()}>
+          <div className="drawer-header">
+            <div><p className="eyebrow">Tasks</p><h2 id="task-form-drawer-title">{editingTask ? "Edit task" : "Add task"}</h2></div>
+            <button autoFocus type="button" className="secondary icon-button" aria-label="Close task form" title="Close" onClick={() => {
+              resetTaskForm();
+              setShowTaskForm(false);
+            }}>
+              <span className="material-symbols-rounded" aria-hidden="true">close</span>
+            </button>
+          </div>
+          <form className="task-form" onSubmit={createTask}>
           <label className="task-form-title">
             Task name
             <input aria-label="Task name" placeholder="e.g. Take out the trash" value={taskTitle} onChange={(event) => setTaskTitle(event.target.value)} required />
@@ -917,46 +1087,62 @@ export default function Dashboard({ role, previewMode = false, previewUserId }: 
               </div>
             </div>
           </div>}
-        </form>}
+          </form>
+          </aside>
+        </div>}
         <MarkdownMiniApp
           role={role}
           endpoint="/api/task-notes"
           title="Task notes"
-          className="task-notes-markdown"
+          className="task-notes-markdown card"
           emptyMessage="No task notes have been added yet."
-          hideHeader
         />
-        {assigneeTaskGroups.length === 0 ? <p className="empty">No jobs assigned for this day.</p> :
-          <div className="task-assignee-grid" role="list">
-            {assigneeTaskGroups.map((group) => <section className="task-assignee-group" key={group.id} role="listitem">
-              <div className="task-assignee-heading">
+        {taskGroups.length === 0 ? <p className="empty">No jobs assigned for this day.</p> :
+          <div className="task-owner-groups" role="list" aria-label="Household tasks grouped by owner">
+            {taskGroups.map((group) => <section className="task-owner-group" key={group.id} role="listitem">
+              <button
+                type="button"
+                className="task-owner-heading"
+                aria-expanded={!collapsedTaskGroups.has(group.id)}
+                aria-controls={`task-group-${group.id}`}
+                onClick={() => setCollapsedTaskGroups((current) => {
+                  const next = new Set(current);
+                  if (next.has(group.id)) next.delete(group.id);
+                  else next.add(group.id);
+                  return next;
+                })}
+              >
+                <span className={`task-owner-avatar${group.id === "unassigned" ? " unassigned" : ""}`} aria-hidden="true">
+                  {group.id === "unassigned" ? "—" : group.label.split(/\s+/).map((part) => part[0]).join("").slice(0, 2).toUpperCase()}
+                </span>
                 <h3>{group.label}</h3>
-                <div className="task-assignee-heading-actions">
-                  <span>{group.tasks.length}</span>
-                  <button type="button" className="secondary icon-button task-assignee-toggle" aria-label={`${collapsedAssigneeGroups.includes(group.id) ? "Expand" : "Collapse"} ${group.label} tasks`} aria-expanded={!collapsedAssigneeGroups.includes(group.id)} title={collapsedAssigneeGroups.includes(group.id) ? "Expand tasks" : "Collapse tasks"} onClick={() => setCollapsedAssigneeGroups((current) => current.includes(group.id) ? current.filter((id) => id !== group.id) : [...current, group.id])}>
-                    <span className="material-symbols-rounded" aria-hidden="true">{collapsedAssigneeGroups.includes(group.id) ? "expand_more" : "expand_less"}</span>
-                  </button>
-                </div>
-              </div>
-              {!collapsedAssigneeGroups.includes(group.id) && <div className="task-list">{group.tasks.map(renderTask)}</div>}
+                <span className="task-owner-count">({group.tasks.filter((task) => task.status === "completed").length}/{group.tasks.length})</span>
+                <span className="material-symbols-rounded task-owner-toggle" aria-hidden="true">
+                  {collapsedTaskGroups.has(group.id) ? "expand_more" : "expand_less"}
+                </span>
+              </button>
+              {!collapsedTaskGroups.has(group.id) && <div id={`task-group-${group.id}`} className="task-list" role="list" aria-label={`${group.label} tasks`}>
+                  {group.tasks.map((task) => <div role="listitem" key={task.id}>{renderTask(task)}</div>)}
+                </div>}
             </section>)}
           </div>}
         </section>
-        <section className="card calendar-card">
+        <section className="schedule-section calendar-card" id="calendar">
         <div className="section-heading calendar-heading">
           <div><p className="eyebrow">Calendar</p><span className="muted">{events.length} events</span></div>
           <div className="actions">
             {calendars.length === 0 && <a className="button secondary" href="/api/google/connect">Connect Google Calendar</a>}
-            <button className="secondary icon-button" aria-label={showCalendars ? "Hide calendars" : "Show calendars"} title={showCalendars ? "Hide calendars" : "Show calendars"} onClick={() => setShowCalendars((current) => !current)}>
-              <span className="material-symbols-rounded" aria-hidden="true">{showCalendars ? "view_list" : "tune"}</span>
-            </button>
           </div>
         </div>
-        {showCalendars && <div className="calendar-settings">
+        {showCalendars && <div className="drawer-overlay" onMouseDown={() => setShowCalendars(false)}>
+          <aside className="drawer-panel calendar-settings" role="dialog" aria-modal="true" aria-labelledby="calendar-settings-title" onMouseDown={(event) => event.stopPropagation()}>
           <div className="section-heading">
-            <div><h3>Visible calendars</h3><p className="muted">Choose which synchronized calendars appear in the shared schedule.</p></div>
-            <span className="muted">{calendars.filter((calendar) => calendar.visible).length} of {calendars.length} enabled</span>
+            <div><p className="eyebrow">Calendar</p><h2 id="calendar-settings-title">Visible calendars</h2><p className="muted">Choose which synchronized calendars appear in the shared schedule.</p></div>
+            <button autoFocus type="button" className="secondary icon-button" aria-label="Close calendar settings" title="Close" onClick={() => setShowCalendars(false)}>
+              <span className="material-symbols-rounded" aria-hidden="true">close</span>
+            </button>
           </div>
+          <p className="muted calendar-enabled-count">{calendars.filter((calendar) => calendar.visible).length} of {calendars.length} enabled</p>
           {calendars.length === 0 ? <p className="empty">No calendars have been synchronized yet.</p> :
             <div className="calendar-list">{calendars.map((calendar) => (
               <label className="calendar-option" key={calendar.id}>
@@ -965,11 +1151,11 @@ export default function Dashboard({ role, previewMode = false, previewUserId }: 
                 <span><strong>{calendar.name}</strong><small>{calendar.accountEmail ?? "Google Calendar"}</small></span>
               </label>
             ))}</div>}
+          </aside>
         </div>}
         {events.length === 0 ? <p className="empty">No events on this day. {calendars.length === 0 ? "Connect Google Calendar to get started." : "Enable a calendar or try another date."}</p> :
           <div className="event-list">{events.map(renderEvent)}</div>}
         </section>
-      </section>
       <p className="footer-note">Google Calendar aggregation is read-only. Calendar visibility is saved for this workspace.</p>
     </main>
   );

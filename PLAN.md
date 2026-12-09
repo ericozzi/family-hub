@@ -18,6 +18,15 @@ a physical wall display. The primary clients are:
 The initial deployment target is a locally hosted Docker stack managed through
 Portainer and accessed privately through Cloudflare tunnels.
 
+### Current implementation boundary
+
+The repository currently implements a single fixed workspace with Google
+authentication, read-only Google Calendar aggregation, recurring and rotating
+tasks, task history and rewards, Markdown notes, weather, Docker-label app
+discovery, Secret Santa, administrator controls, and synchronous Daily PDF
+reports. Shared lists, surveys, reminders, widgets, photos, PWA packaging,
+multi-workspace behavior, and two-way calendar editing remain future work.
+
 ## 2. Goals and non-goals
 
 ### Goals
@@ -46,7 +55,10 @@ Portainer and accessed privately through Cloudflare tunnels.
 - Complex accounting, inventory, or enterprise project management.
 - Native mobile applications before the PWA experience is proven.
 
-## 3. Recommended architecture
+## 3. Target architecture
+
+The following remains the long-term target architecture; it is not the
+topology currently deployed in this repository.
 
 ```text
 Phone, tablet, desktop browser, installed PWA
@@ -98,32 +110,34 @@ The production implementation now uses Next.js/React/TypeScript for the
 frontend and FastAPI/Python for the API and Google Calendar synchronization
 worker. The frontend proxies `/api/*` requests to the internal FastAPI service;
 this is an intentional departure from the original single-application
-recommendation.
+recommendation. The current stack does not include Redis, BullMQ, an ORM,
+Caddy/Traefik, object storage, or a PWA service worker.
 
-## 4. Portainer and Cloudflare tunnel deployment
+## 4. Current Docker Compose deployment
 
-The project should ship with a versioned Docker Compose stack containing:
+The deployed Compose stack currently contains:
 
-- `app`: web UI and API
-- `worker`: scheduled synchronization and notification jobs
+- `app`: standalone Next.js web UI and `/api/*` rewrite
+- `api`: FastAPI HTTP API and PostgreSQL/Google orchestration
+- `google-sync-worker`: five-minute calendar maintenance loop
 - `postgres`: application database
-- `redis`: queue and cache
-- `caddy` or `traefik`: routing and HTTPS
-- Optional `minio`: self-hosted photo/object storage
+- `mail-relay`: Postfix SMTP relay used by Secret Santa
+- Optional `cloudflared`: Cloudflare Tunnel profile
 
-Operational requirements:
+The API container has read-only access to the Docker socket for labeled app
+discovery. PostgreSQL and the Postfix queue use persistent volumes. Health
+checks exist for `app`, `api`, `postgres`, and `mail-relay`; the worker has no
+dedicated health check. Cloudflare access is optional and is not the Compose
+default.
 
-- Persistent Docker volumes for PostgreSQL and media.
+Still planned operational work:
+
 - A documented PostgreSQL backup and restore procedure.
-- Health checks for the application, worker, database, and Redis.
-- Logs that identify failed synchronization and reminder jobs.
-- No public exposure of Portainer, PostgreSQL, or Redis.
+- A migration version table and automated upgrade procedure.
+- Structured application and worker logging with operational visibility.
+- No public exposure of Portainer or PostgreSQL.
 - Application authentication even when traffic is inside the private tunnel.
-- Encrypted storage for Google OAuth refresh tokens and SMS credentials.
-
-Cloudflare tunnels should be the default access path for the family. If guests
-or other users need access, use a public HTTPS domain or a controlled tunnel
-rather than exposing the home server directly.
+- Secret rotation and backup/restore runbooks.
 
 Google OAuth callbacks require a stable HTTPS URL. Select and document the
 callback hostname before registering the Google application.
@@ -361,37 +375,41 @@ identity verification and a clear command parser are in place.
 
 ## 11. Daily PDF overview
 
-The application must generate a printable daily PDF for a selected date. The
-default report should provide a household-wide overview organized by person,
-while also showing shared events and jobs.
+The application generates a printable PDF for a selected local date, or for a
+consecutive range of 1–31 dates. The current report provides a household-wide
+overview organized by primary owner, while also showing that day’s calendar
+events.
 
-The report should include:
+The current report includes:
 
-- Date, household name, and generation timestamp.
-- Each person's calendar events in time order.
-- Shared family and group events.
-- Assigned daily chores and weekly jobs due that day.
-- Task status, including completed, overdue, skipped, and unassigned items.
-- Reminders due that day.
-- Optional shared-list items or household announcements.
-- A compact summary of conflicts, missing assignments, or overdue work.
+- Centered day-of-week/date header, workspace name, timezone, and generation
+  timestamp.
+- Assigned and unassigned jobs grouped by owner, with due values and vector
+  checkboxes.
+- Calendar event time, title, and calendar; event location is intentionally
+  omitted.
+- Chronological multi-day output combined into one PDF document.
 
-PDF behavior:
+Current PDF behavior:
 
-- Generate on demand from the web application.
-- Support download, browser preview, and printing.
-- Support scheduled daily generation, such as the prior evening or early
-  morning.
-- Allow the user to select which sections are included.
-- Use a clear black-and-white-friendly layout with optional color accents.
-- Respect workspace permissions and omit private events the requester cannot
-  view.
-- Use the workspace time zone and the selected day's local boundaries.
-- Produce a stable report from a point-in-time data snapshot.
+- `GET /api/reports/daily.pdf?date=YYYY-MM-DD&days=N` is authenticated and
+  generated synchronously by ReportLab.
+- `days` is constrained to 1–31; multi-day output is merged with `pypdf` in
+  chronological order while preserving per-day Letter pages.
+- The dashboard opens one authenticated Blob URL in a browser tab with an
+  inline response; it does not open one tab per day.
+- Report data uses the workspace timezone and local date boundaries.
 
-The initial implementation should render a print-friendly React view and
-generate the PDF with Playwright/Chromium. Reuse the same report data query
-for the HTML print view and PDF output. If report history is needed, add:
+Not yet implemented:
+
+- Scheduled report generation, section selection, report history, or a report
+  snapshot table.
+- Shared-list items, reminders, announcements, conflict summaries, or
+  permission-specific private-event filtering in the report.
+- A shared React print view or Playwright/Chromium PDF renderer; the current
+  renderer is server-side ReportLab.
+
+If report history is needed later, add:
 
 ```text
 GeneratedReport
@@ -519,30 +537,34 @@ implemented.
 - [~] Define workspace, member, group, and permission behavior. Workspace,
   people, Google-authenticated users, and admin/user roles exist; groups and
   broader permission management remain.
-- Document Google Calendar ownership and editing rules.
+- [~] Document Google Calendar ownership and editing rules. Current calendar
+  access is read-only and visibility is administrator-controlled.
 - Define notification consent, quiet hours, and SMS opt-out behavior.
 - Create representative family scenarios.
 - [x] Decide the canonical HTTPS OAuth callback hostname.
 
 ### Phase 1: Self-hosted foundation
 
-- [x] Create the Docker Compose stack, including the web app, PostgreSQL,
-  Cloudflare tunnel, and background sync worker.
+- [~] Create the Docker Compose stack, including the web app, PostgreSQL, and
+  background sync worker. An optional Cloudflare tunnel profile exists; it is
+  not enabled by default.
 - [x] Convert the production API, authentication, Google Calendar
   synchronization, and maintenance worker from Node.js to FastAPI/Python while
   preserving the existing API contracts.
 - [x] Add Python unit, API, and worker tests plus Docker-based frontend build
   validation.
 - [x] Add Portainer deployment documentation.
-- [~] Add database migrations and backups. Numbered migrations exist and are
-  applied during deployment; backup and restore documentation remains.
+- [~] Add database migrations and backups. Numbered SQL files exist, but there
+  is no migration runner/version table and backup/restore documentation
+  remains.
 - [~] Add authentication and workspace creation. Google authentication,
   domain restriction, user accounts, roles, and a default workspace exist;
   workspace creation UI remains.
 - [~] Add health checks and structured logging. Health checks and sync-worker
   logging exist; broader structured application logging remains.
-- [~] Establish Cloudflare tunnel/private-access deployment. Private/tunnel-ready
-  deployment is documented; a Cloudflare tunnel service is not bundled.
+- [~] Establish Cloudflare tunnel/private-access deployment. An optional
+  `cloudflared` Compose profile exists, but private access is not enabled by
+  default.
 
 ### Phase 2: Calendar dashboard
 
@@ -550,7 +572,9 @@ implemented.
 - [x] Import selected calendars read-only.
 - [x] Build normalized event storage and incremental synchronization, including
   Google push notifications, watch-channel renewal, and a polling safety net.
-- [x] Add daily, weekly, monthly, and agenda views.
+- [~] Add date-based calendar and task views. The current dashboard is a
+  selected-day view with a configurable date range in the API; dedicated
+  weekly, monthly, and agenda UI views remain.
 - [x] Move shared date navigation and view selection to the top of the grouped
   calendar/tasks section; keep calendar visibility and connection controls with
   the calendar display and administrative synchronization actions.
@@ -577,6 +601,8 @@ implemented.
 
 ### Phase 4: Shared lists
 
+Not started; no shared-list tables or routes exist.
+
 - Add list and item CRUD.
 - Add real-time or near-real-time refresh.
 - Add check-off, restore, categories, quantities, and notes.
@@ -590,7 +616,6 @@ implemented.
 - Add email notifications.
 - Add Twilio SMS delivery and opt-out handling.
 - Add reminder acknowledgment and snooze.
-- Add daily PDF generation, download, printing, and scheduled report jobs.
 - Add survey authoring, recipient invitations, secure sharing, response
   collection, and response summaries.
 
@@ -601,9 +626,9 @@ implemented.
 - Add themes and seasonal activation.
 - Add photo albums and slideshow widgets.
 - Add meal planning, announcements, and countdown widgets.
-- [~] Add a shared Markdown notes mini-app with administrator editing and
-  read-only rendering for other users. The current renderer supports common
-  Markdown formatting but not interactive tabbed groups.
+- [x] Add a shared Markdown notes mini-app with administrator-only inline
+  editing, blur-save/Escape-cancel behavior, and read-only rendering for other
+  users. Interactive tabbed groups are not part of the current scope.
 
 ### Phase 7: Reliability and expansion
 
@@ -627,7 +652,8 @@ The first useful release should contain:
 7. [x] Recurring and rotating chores.
 8. [ ] Shared grocery and household lists.
 9. [ ] In-app reminders.
-10. [ ] Daily PDF overview generation and download.
+10. [x] Daily PDF overview generation, browser preview, printing, and
+    consecutive-day combined output. Scheduled reports remain future work.
 11. [ ] Survey authoring and recipient response collection.
 12. [ ] Installable mobile PWA.
 13. [ ] PostgreSQL backup and restore documentation.
@@ -668,3 +694,8 @@ original roadmap:
   command after the Python migration.
 - [x] Rebuild and redeploy the Compose stack after the backend migration and
   dependency cleanup; verify service health through the frontend proxy.
+- [x] Add authenticated Daily PDF reports with owner-grouped jobs, calendar
+  events, local-timezone headers, inline browser preview, and combined
+  1–31-day output.
+- [x] Add administrator user/reward controls, preview mode, Docker-label app
+  discovery, Secret Santa delivery, and responsive mobile navigation.

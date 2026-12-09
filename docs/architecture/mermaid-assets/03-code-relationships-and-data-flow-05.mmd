@@ -1,0 +1,20 @@
+sequenceDiagram
+    participant B as Browser
+    participant A as FastAPI
+    participant P as PostgreSQL
+    participant R as Postfix relay
+    participant G as Google SMTP
+
+    B->>A: POST /api/secret-santa
+    A->>P: Validate active group members
+    A->>A: Generate derangement avoiding two recent rounds
+    A->>P: Insert sending round and assignments
+    A->>R: SMTP messages
+    R->>G: Authenticated STARTTLS relay
+    alt delivery succeeds
+        A->>P: Mark round sent
+        A-->>B: 201 participant count
+    else delivery fails
+        A->>P: Mark round failed + error
+        A-->>B: 502
+    end
