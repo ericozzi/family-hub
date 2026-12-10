@@ -218,6 +218,10 @@ input { width: 100%; padding: .75rem; border: 1px solid #cbd5e1; border-radius: 
 .markdown-content ul, .markdown-content ol { padding-left: 1.5rem; }
 .markdown-content li + li { margin-top: .3rem; }
 .markdown-content a { color: var(--accent); }
+.markdown-table-wrap { max-width: 100%; margin: 1rem 0; overflow-x: auto; }
+.markdown-content table { width: 100%; min-width: 20rem; border-collapse: collapse; }
+.markdown-content th, .markdown-content td { padding: .55rem .7rem; border: 1px solid var(--md-sys-color-outline-variant); }
+.markdown-content th { background: var(--md-sys-color-surface-container-low); font-weight: 800; }
 .markdown-content code { padding: .1rem .3rem; border-radius: 4px; background: #eef2ff; font-size: .9em; }
 .markdown-content pre { overflow-x: auto; padding: 1rem; border-radius: 10px; background: #172033; color: #f8fafc; }
 .markdown-content pre code { padding: 0; background: transparent; }
@@ -233,12 +237,12 @@ input { width: 100%; padding: .75rem; border: 1px solid #cbd5e1; border-radius: 
 .secret-santa-message textarea { min-height: 100px; resize: vertical; padding: .75rem; border: 1px solid #cbd5e1; border-radius: 10px; font: inherit; }
 .secret-santa-history { margin-bottom: 0; }
 .task-card { margin-bottom: 1.25rem; }
-.task-filter-dropdown { position: relative; }
+.task-filter-dropdown { position: relative; z-index: 20; }
 .task-filter-menu {
   position: absolute;
   top: calc(100% + .5rem);
   right: 0;
-  z-index: 5;
+  z-index: 30;
   display: grid;
   gap: .9rem;
   min-width: 220px;
@@ -263,6 +267,14 @@ input { width: 100%; padding: .75rem; border: 1px solid #cbd5e1; border-radius: 
 .daily-report-range input { min-width: 0; }
 .daily-report-start-date { width: clamp(11rem, 100%, 15rem); max-width: 100%; }
 .daily-report-actions { justify-content: flex-end; margin-top: 1.25rem; }
+.daily-report-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: .45rem;
+  white-space: nowrap;
+}
+.daily-report-trigger .material-symbols-rounded { font-size: 1.2rem; line-height: 1; }
 .task-visibility-toggle {
   display: inline-flex;
   align-items: center;
@@ -399,6 +411,19 @@ input { width: 100%; padding: .75rem; border: 1px solid #cbd5e1; border-radius: 
   .actions { justify-content: flex-start; }
   .section-heading { align-items: flex-start; }
   .section-heading > .actions { width: 100%; flex-wrap: nowrap; overflow-x: auto; justify-content: flex-start; }
+  .task-card .section-heading { flex-wrap: wrap; }
+  .task-card .section-heading > div:first-child { flex: 1 1 100%; }
+  .task-card .section-heading > .actions {
+    width: auto;
+    flex: 0 0 auto;
+    margin-left: auto;
+    overflow: visible;
+    justify-content: flex-end;
+  }
+  .task-filter-menu {
+    min-width: min(220px, calc(100vw - 1.5rem));
+    max-width: calc(100vw - 1.5rem);
+  }
   .calendar-heading { flex-wrap: nowrap; }
   .calendar-heading > div:first-child { flex: 1 1 auto; }
   .calendar-heading > .actions { width: auto; flex: 0 0 auto; overflow: visible; justify-content: flex-end; }

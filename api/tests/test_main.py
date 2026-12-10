@@ -1,6 +1,8 @@
 from datetime import date, datetime, timezone
+from io import BytesIO
 
 from fastapi.testclient import TestClient
+from pypdf import PdfReader
 
 from api import main
 
@@ -108,6 +110,44 @@ def test_daily_report_is_text_based_pdf():
     assert content.count(b"/Type /Page\n") == 1
 
 
+def test_daily_report_renders_markdown_notes_before_jobs():
+    content = main._build_daily_report_pdf(
+        date(2026, 12, 9),
+        "Family Hub",
+        "America/Chicago",
+        [{"title": "Dishes", "ownerName": "Alex", "status": "pending",
+          "dueBy": None, "rewardCents": None, "description": None}],
+        [],
+        "# This week's notes\n\n**Remember:**\n\n| Aiden | Benjamin | Madeleine ||:---:|:---:|:---:||2|2|2|\n\n- Check supplies",
+    )
+    text = "\n".join(page.extract_text() or "" for page in PdfReader(BytesIO(content)).pages)
+    assert "TASK NOTES" in text
+    assert "This week's notes" in text
+    assert "Remember:" in text
+    assert "Aiden" in text and "Benjamin" in text and "Madeleine" in text
+    assert "Check supplies" in text
+    assert "|" not in text
+    assert text.index("TASK NOTES") < text.index("JOBS BY OWNER") < text.index("Dishes")
+
+
+def test_daily_report_markdown_notes_flow_across_pages():
+    notes = "\n\n".join(f"## Note {index}\n\nA long note with **important** details." for index in range(80))
+    content = main._build_daily_report_pdf(
+        date(2026, 12, 9),
+        "Family Hub",
+        "America/Chicago",
+        [{"title": "Dishes", "ownerName": "Alex", "status": "pending",
+          "dueBy": None, "rewardCents": None, "description": None}],
+        [],
+        notes,
+    )
+    reader = PdfReader(BytesIO(content))
+    text = "\n".join(page.extract_text() or "" for page in reader.pages)
+    assert len(reader.pages) > 1
+    assert "Note 79" in text
+    assert "Dishes" in text
+
+
 def test_daily_reports_can_be_combined_in_chronological_order():
     content = main._combine_daily_report_pdfs(
         [date(2026, 12, 9), date(2026, 12, 10)],
@@ -146,6 +186,7 @@ def test_daily_report_has_empty_states():
     content = main._build_daily_report_pdf(date(2026, 12, 9), "Family Hub", "America/Chicago", [], [])
     assert b"No jobs scheduled for this day." in content
     assert b"No calendar events scheduled for this day." in content
+    assert b"TASK NOTES" not in content
 
 
 def test_daily_report_requires_authentication():

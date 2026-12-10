@@ -386,6 +386,8 @@ The current report includes:
   timestamp.
 - Assigned and unassigned jobs grouped by owner, with due values and vector
   checkboxes.
+- Workspace TASK NOTES rendered as Markdown, including headings, emphasis,
+  lists, line breaks, and tables, immediately above the job groups.
 - Calendar event time, title, and calendar; event location is intentionally
   omitted.
 - Chronological multi-day output combined into one PDF document.

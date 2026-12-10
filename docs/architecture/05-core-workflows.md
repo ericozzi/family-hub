@@ -103,15 +103,18 @@ participants, unauthorized edits, missing people, or missing tasks.
    `GET /api/reports/daily.pdf?date=YYYY-MM-DD&days=N` with the signed session
    cookie.
 4. The API validates the date and range, materializes task instances for each
-   local date, and loads assigned/unassigned jobs plus visible calendar events.
-5. Jobs are grouped by primary owner, with a separate `Unassigned` section.
+   local date, loads workspace TASK NOTES, and loads assigned/unassigned jobs
+   plus visible calendar events.
+5. ReportLab renders TASK NOTES as flowing Markdown content (including tables)
+   immediately above the grouped job section.
+6. Jobs are grouped by primary owner, with a separate `Unassigned` section.
    Events are ordered by all-day status and start time.
-6. ReportLab renders each day as a US Letter page layout with a centered
+7. ReportLab renders each day as a US Letter page layout with a centered
    weekday/date header, workspace/timezone metadata, grouped jobs, vector
    checkboxes, and event rows without a location column.
-7. For `N > 1`, `pypdf` merges the daily PDFs chronologically. The API returns
+8. For `N > 1`, `pypdf` merges the daily PDFs chronologically. The API returns
    one `Content-Disposition: inline` PDF with `Cache-Control: no-store`.
-8. The browser navigates the already-open tab to a Blob URL and revokes that
+9. The browser navigates the already-open tab to a Blob URL and revokes that
    URL after five minutes. Popup-blocked or failed requests close the tab and
    show an explicit dashboard message.
 

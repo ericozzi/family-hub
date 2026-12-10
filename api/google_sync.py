@@ -32,7 +32,7 @@ def _save_event(cur, source_id: str, event: dict) -> int:
     event_id = event.get("id")
     if not event_id:
         return 0
-    if event.get("status") == "cancelled":
+    if event.get("status") == "cancelled" or event.get("eventType") == "workingLocation":
         cur.execute("DELETE FROM calendar_events WHERE source_id = %s AND provider_event_id = %s", (source_id, event_id))
         return 1
     start, end, title = event.get("start"), event.get("end"), event.get("summary")
@@ -43,14 +43,15 @@ def _save_event(cur, source_id: str, event: dict) -> int:
     ends_at = end.get("dateTime") or f"{end['date']}T00:00:00Z"
     cur.execute(
         """INSERT INTO calendar_events
-           (id, source_id, provider_event_id, title, description, location, starts_at, ends_at, all_day, status)
-           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+           (id, source_id, provider_event_id, title, description, location, starts_at, ends_at, all_day, status, event_type)
+           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
            ON CONFLICT (source_id, provider_event_id) DO UPDATE SET
              title=EXCLUDED.title, description=EXCLUDED.description, location=EXCLUDED.location,
              starts_at=EXCLUDED.starts_at, ends_at=EXCLUDED.ends_at, all_day=EXCLUDED.all_day,
-             status=EXCLUDED.status, updated_at=now()""",
+             status=EXCLUDED.status, event_type=EXCLUDED.event_type, updated_at=now()""",
         (str(uuid.uuid4()), source_id, event_id, title, event.get("description"),
-         event.get("location"), starts_at, ends_at, all_day, event.get("status", "confirmed")),
+         event.get("location"), starts_at, ends_at, all_day, event.get("status", "confirmed"),
+         event.get("eventType", "default")),
     )
     return 1
 

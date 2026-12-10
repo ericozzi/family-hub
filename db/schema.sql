@@ -66,6 +66,7 @@ CREATE TABLE IF NOT EXISTS calendar_events (
   ends_at TIMESTAMPTZ NOT NULL,
   all_day BOOLEAN NOT NULL DEFAULT false,
   status TEXT NOT NULL DEFAULT 'confirmed',
+  event_type TEXT NOT NULL DEFAULT 'default',
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   UNIQUE (source_id, provider_event_id)
 );

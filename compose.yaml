@@ -93,6 +93,7 @@ services:
       - ./db/014-task-scheduling-options.sql:/docker-entrypoint-initdb.d/014-task-scheduling-options.sql:ro
       - ./db/015-task-reward-payments.sql:/docker-entrypoint-initdb.d/015-task-reward-payments.sql:ro
       - ./db/016-task-notes-document.sql:/docker-entrypoint-initdb.d/016-task-notes-document.sql:ro
+      - ./db/017-calendar-event-type.sql:/docker-entrypoint-initdb.d/017-calendar-event-type.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U familyhub -d familyhub"]
       interval: 10s

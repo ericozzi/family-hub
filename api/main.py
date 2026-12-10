@@ -228,6 +228,7 @@ def events(request: Request, family_hub_session: Annotated[str | None, Cookie()]
                FROM calendar_events e JOIN calendar_sources s ON s.id=e.source_id
                JOIN calendar_connections c ON c.id=s.connection_id JOIN workspaces w ON w.id=c.workspace_id
                WHERE c.workspace_id=%s AND s.visible=true AND e.status!='cancelled'
+                 AND e.event_type!='workingLocation'
                  AND ((e.all_day=true AND e.starts_at < (%s::date::timestamp AT TIME ZONE 'UTC')
                        AND e.ends_at > (%s::date::timestamp AT TIME ZONE 'UTC'))
                    OR (e.all_day=false AND e.starts_at < (%s::date::timestamp AT TIME ZONE w.timezone)
@@ -261,13 +262,17 @@ def _daily_report_task_sort_key(task: dict) -> tuple:
         return 5, "", task["title"].lower()
 
 
-def _daily_report_data(conn, report_date: date) -> tuple[str, str, list[dict], list[dict]]:
+def _daily_report_data(conn, report_date: date) -> tuple[str, str, str, list[dict], list[dict]]:
     workspace = conn.execute(
         "SELECT name,timezone FROM workspaces WHERE id=%s", (WORKSPACE_ID,)
     ).fetchone()
     if not workspace:
         raise HTTPException(500, "Workspace not found")
     workspace_name, timezone_name = workspace
+    notes_row = conn.execute(
+        "SELECT content FROM task_notes_documents WHERE workspace_id=%s", (WORKSPACE_ID,)
+    ).fetchone()
+    task_notes = notes_row[0] if notes_row else ""
     templates = conn.execute(
         """SELECT id,title,description,schedule_type,due_date,weekdays,assigned_person_ids,
                   created_at,reward_cents,required_people,due_by,rotate_on
@@ -300,6 +305,7 @@ def _daily_report_data(conn, report_date: date) -> tuple[str, str, list[dict], l
            JOIN calendar_connections c ON c.id=s.connection_id
            JOIN workspaces w ON w.id=c.workspace_id
            WHERE c.workspace_id=%s AND s.visible=true AND e.status!='cancelled'
+             AND e.event_type!='workingLocation'
              AND ((e.all_day=true AND e.starts_at < (%s::date::timestamp AT TIME ZONE 'UTC')
                    AND e.ends_at > (%s::date::timestamp AT TIME ZONE 'UTC'))
                OR (e.all_day=false AND e.starts_at < (%s::date::timestamp AT TIME ZONE w.timezone)
@@ -311,7 +317,7 @@ def _daily_report_data(conn, report_date: date) -> tuple[str, str, list[dict], l
         "title": row[0], "startsAt": row[1], "endsAt": row[2], "allDay": row[3],
         "calendarName": row[4],
     } for row in event_rows]
-    return workspace_name, timezone_name, tasks, events
+    return workspace_name, timezone_name, task_notes or "", tasks, events
 
 
 def _report_text(value: object) -> str:
@@ -354,12 +360,156 @@ def _report_page_header(document: canvas.Canvas, doc) -> None:
     document.restoreState()
 
 
+def _report_markdown_inline(value: object) -> str:
+    text = escape(_report_text(value))
+    code_tokens: list[str] = []
+
+    def preserve_code(match: re.Match[str]) -> str:
+        code_tokens.append(f"<font name=\"Courier\">{match.group(1)}</font>")
+        return f"@@REPORT_CODE_{len(code_tokens) - 1}@@"
+
+    text = re.sub(r"`([^`]+)`", preserve_code, text)
+    text = re.sub(r"\*\*([^*]+)\*\*|__([^_]+)__", lambda match: f"<b>{match.group(1) or match.group(2)}</b>", text)
+    text = re.sub(r"\*([^*]+)\*|_([^_]+)_", lambda match: f"<i>{match.group(1) or match.group(2)}</i>", text)
+    text = re.sub(
+        r"\[([^\]]+)\]\((https?://[^)\s]+|mailto:[^)\s]+)\)",
+        r'<link href="\2" color="#415f91">\1</link>',
+        text,
+    )
+    for index, code in enumerate(code_tokens):
+        text = text.replace(f"@@REPORT_CODE_{index}@@", code)
+    return text
+
+
+def _report_split_table_cells(line: str) -> list[str]:
+    value = line.strip()
+    if value.startswith("|"):
+        value = value[1:]
+    if value.endswith("|"):
+        value = value[:-1]
+    return [cell.strip() for cell in value.split("|")]
+
+
+def _report_is_table_separator(line: str) -> bool:
+    cells = _report_split_table_cells(line)
+    return bool(cells) and all(re.fullmatch(r":?-{3,}:?", cell) for cell in cells)
+
+
+def _report_markdown_flowables(source: str, width: float, styles: dict[str, ParagraphStyle]) -> list:
+    normalized_source = source.replace("\r\n", "\n").replace("\r", "\n")
+    if re.search(r":?-{3,}:?", normalized_source) and "||" in normalized_source:
+        normalized_source = normalized_source.replace("||", "\n")
+    lines = normalized_source.split("\n")
+    flowables = []
+    paragraph_lines: list[str] = []
+    code_lines: list[str] | None = None
+
+    def flush_paragraph() -> None:
+        if paragraph_lines:
+            flowables.append(Paragraph("<br/>".join(_report_markdown_inline(line) for line in paragraph_lines),
+                                       styles["notes_body"]))
+            paragraph_lines.clear()
+
+    def table_alignment(separator: str) -> str:
+        if separator.startswith(":") and separator.endswith(":"):
+            return "CENTER"
+        if separator.endswith(":"):
+            return "RIGHT"
+        return "LEFT"
+
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        if index + 1 < len(lines) and "|" in line and _report_is_table_separator(lines[index + 1]):
+            flush_paragraph()
+            headers = _report_split_table_cells(line)
+            separators = _report_split_table_cells(lines[index + 1])
+            rows: list[list[str]] = []
+            index += 2
+            while index < len(lines) and lines[index].strip() and "|" in lines[index]:
+                rows.append(_report_split_table_cells(lines[index]))
+                index += 1
+            table_rows = [[
+                Paragraph(_report_markdown_inline(header), styles["notes_table_header"])
+                for header in headers
+            ]]
+            table_rows.extend([
+                [
+                    Paragraph(_report_markdown_inline(row[cell_index] if cell_index < len(row) else ""),
+                              styles["notes_table_body"])
+                    for cell_index in range(len(headers))
+                ]
+                for row in rows
+            ])
+            table_content_width = max(width - 10, 1)
+            table = Table(table_rows, colWidths=[table_content_width / max(len(headers), 1)] * len(headers),
+                          repeatRows=1, splitByRow=1, hAlign="LEFT")
+            table_commands = [
+                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#f3f3fa")),
+                ("BOX", (0, 0), (-1, -1), 0.5, colors.HexColor("#c4c6cf")),
+                ("INNERGRID", (0, 0), (-1, -1), 0.3, colors.HexColor("#c4c6cf")),
+                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                ("LEFTPADDING", (0, 0), (-1, -1), 5),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 5),
+                ("TOPPADDING", (0, 0), (-1, -1), 3),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+            ]
+            for cell_index, separator in enumerate(separators[:len(headers)]):
+                table_commands.append(("ALIGN", (cell_index, 0), (cell_index, -1), table_alignment(separator)))
+            table.setStyle(TableStyle(table_commands))
+            flowables.extend([table, Spacer(1, 4)])
+            continue
+        if line.strip().startswith("```"):
+            flush_paragraph()
+            if code_lines is None:
+                code_lines = []
+            else:
+                flowables.append(Paragraph("<br/>".join(_report_markdown_inline(line) for line in code_lines),
+                                           styles["notes_code"]))
+                code_lines = None
+            index += 1
+            continue
+        if code_lines is not None:
+            code_lines.append(line)
+            index += 1
+            continue
+        if not line.strip():
+            flush_paragraph()
+            index += 1
+            continue
+        heading = re.fullmatch(r"(#{1,6})\s+(.+)", line.strip())
+        if heading:
+            flush_paragraph()
+            flowables.append(Paragraph(_report_markdown_inline(heading.group(2)),
+                                       styles["notes_heading"]))
+            index += 1
+            continue
+        list_item = re.fullmatch(r"\s*([-*+]|\d+\.)\s+(.+)", line)
+        if list_item:
+            flush_paragraph()
+            marker = list_item.group(1)
+            bullet = marker if marker.endswith(".") else "•"
+            flowables.append(Paragraph(
+                f"{bullet} {_report_markdown_inline(list_item.group(2))}", styles["notes_list"]
+            ))
+            index += 1
+            continue
+        paragraph_lines.append(line.strip())
+        index += 1
+    flush_paragraph()
+    if code_lines is not None:
+        flowables.append(Paragraph("<br/>".join(_report_markdown_inline(line) for line in code_lines),
+                                   styles["notes_code"]))
+    return flowables
+
+
 def _build_daily_report_pdf(
     report_date: date,
     workspace_name: str,
     timezone_name: str,
     tasks: list[dict],
     events: list[dict],
+    task_notes: str = "",
 ) -> bytes:
     try:
         timezone = ZoneInfo(timezone_name)
@@ -399,6 +549,26 @@ def _build_daily_report_pdf(
                                 fontSize=7, leading=8, textColor=ink)
     muted_style = ParagraphStyle("ReportMuted", parent=body_style, fontSize=6.5, leading=7.5, textColor=muted)
     empty_style = ParagraphStyle("ReportEmpty", parent=body_style, textColor=muted, italic=True)
+    notes_heading_style = ParagraphStyle("ReportNotesHeading", parent=body_style, fontName="Helvetica-Bold",
+                                         fontSize=9, leading=11, textColor=ink, spaceBefore=5, spaceAfter=2)
+    notes_body_style = ParagraphStyle("ReportNotesBody", parent=body_style, fontSize=7.5, leading=9,
+                                      spaceAfter=4)
+    notes_list_style = ParagraphStyle("ReportNotesList", parent=notes_body_style, leftIndent=10,
+                                      firstLineIndent=-7, spaceAfter=2)
+    notes_code_style = ParagraphStyle("ReportNotesCode", parent=body_style, fontName="Courier",
+                                      fontSize=6.5, leading=7.5, leftIndent=8, spaceAfter=4)
+    notes_table_header_style = ParagraphStyle("ReportNotesTableHeader", parent=body_style,
+                                              fontName="Helvetica-Bold", fontSize=7, leading=8)
+    notes_table_body_style = ParagraphStyle("ReportNotesTableBody", parent=body_style,
+                                            fontSize=7, leading=8)
+    notes_styles = {
+        "notes_heading": notes_heading_style,
+        "notes_body": notes_body_style,
+        "notes_list": notes_list_style,
+        "notes_code": notes_code_style,
+        "notes_table_header": notes_table_header_style,
+        "notes_table_body": notes_table_body_style,
+    }
 
     title_block = Table([[
         [_report_paragraph(f"{report_date:%A, %B %-d, %Y}", title_style),
@@ -426,6 +596,11 @@ def _build_daily_report_pdf(
         ]))
         return heading
 
+    if task_notes.strip():
+        story.append(section_heading("TASK NOTES"))
+        story.append(Spacer(1, 5))
+        story.extend(_report_markdown_flowables(task_notes, document.width, notes_styles))
+        story.append(Spacer(1, 5))
     story.append(section_heading("JOBS BY OWNER"))
     grouped_tasks = _group_daily_report_tasks(tasks)
     if not grouped_tasks:
@@ -521,12 +696,17 @@ def _combine_daily_report_pdfs(
     report_dates: list[date],
     workspace_name: str,
     timezone_name: str,
-    daily_reports: list[tuple[list[dict], list[dict]]],
+    daily_reports: list[tuple],
 ) -> bytes:
     writer = PdfWriter()
-    for report_date, (tasks, events) in zip(report_dates, daily_reports):
+    for report_date, daily_report in zip(report_dates, daily_reports):
+        if len(daily_report) == 2:
+            task_notes = ""
+            tasks, events = daily_report
+        else:
+            task_notes, tasks, events = daily_report
         reader = PdfReader(BytesIO(_build_daily_report_pdf(
-            report_date, workspace_name, timezone_name, tasks, events
+            report_date, workspace_name, timezone_name, tasks, events, task_notes
         )))
         for page in reader.pages:
             writer.add_page(page)
@@ -554,14 +734,16 @@ def daily_report(request: Request, family_hub_session: Annotated[str | None, Coo
         daily_data = [_daily_report_data(conn, current_date) for current_date in report_dates]
     workspace_name, timezone_name = daily_data[0][:2]
     if day_count == 1:
-        tasks, events = daily_data[0][2:]
-        content = _build_daily_report_pdf(report_date, workspace_name, timezone_name, tasks, events)
+        task_notes, tasks, events = daily_data[0][2:]
+        content = _build_daily_report_pdf(
+            report_date, workspace_name, timezone_name, tasks, events, task_notes
+        )
     else:
         content = _combine_daily_report_pdfs(
             report_dates,
             workspace_name,
             timezone_name,
-            [(data[2], data[3]) for data in daily_data],
+            [(data[2], data[3], data[4]) for data in daily_data],
         )
     filename = f"family-hub-{report_date.isoformat()}"
     if day_count > 1:

@@ -25,7 +25,10 @@ function inlineMarkdown(value: string): ReactNode[] {
 }
 
 function renderMarkdown(source: string): ReactNode[] {
-  const lines = source.replace(/\r\n?/g, "\n").split("\n");
+  const normalizedSource = /:{0,1}-{3,}:{0,1}/.test(source) && source.includes("||")
+    ? source.replace(/\|\|/g, "\n")
+    : source;
+  const lines = normalizedSource.replace(/\r\n?/g, "\n").split("\n");
   const blocks: ReactNode[] = [];
   let paragraph: string[] = [];
   let list: { ordered: boolean; items: string[] } | null = null;
@@ -44,21 +47,69 @@ function renderMarkdown(source: string): ReactNode[] {
     list = null;
   };
 
-  lines.forEach((line) => {
+  const splitTableCells = (line: string) => {
+    const trimmed = line.trim().replace(/^\|/, "").replace(/\|$/, "");
+    return trimmed.split("|").map((cell) => cell.trim());
+  };
+  const isTableSeparator = (line: string) => splitTableCells(line).length > 0
+    && splitTableCells(line).every((cell) => /^:?-{3,}:?$/.test(cell));
+  const tableAlignment = (cell: string): "left" | "center" | "right" => {
+    if (cell.startsWith(":") && cell.endsWith(":")) return "center";
+    if (cell.endsWith(":")) return "right";
+    return "left";
+  };
+
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index];
+    if (index + 1 < lines.length && line.includes("|") && isTableSeparator(lines[index + 1])) {
+      flushParagraph();
+      flushList();
+      const headers = splitTableCells(line);
+      const separators = splitTableCells(lines[index + 1]);
+      const rows: string[][] = [];
+      index += 2;
+      while (index < lines.length && lines[index].trim() && lines[index].includes("|")) {
+        rows.push(splitTableCells(lines[index]));
+        index += 1;
+      }
+      index -= 1;
+      blocks.push(
+        <div className="markdown-table-wrap" key={blocks.length}>
+          <table>
+            <thead>
+              <tr>{headers.map((header, cellIndex) => <th
+                key={cellIndex}
+                style={{ textAlign: tableAlignment(separators[cellIndex] ?? "---") }}
+              >{inlineMarkdown(header)}</th>)}</tr>
+            </thead>
+            <tbody>
+              {rows.map((row, rowIndex) => <tr key={rowIndex}>
+                {headers.map((_, cellIndex) => <td
+                  key={cellIndex}
+                  style={{ textAlign: tableAlignment(separators[cellIndex] ?? "---") }}
+                >{inlineMarkdown(row[cellIndex] ?? "")}</td>)}
+              </tr>)}
+            </tbody>
+          </table>
+        </div>
+      );
+      continue;
+    }
     if (line.trim().startsWith("```")) {
       flushParagraph();
       flushList();
-      if (code) {
-        blocks.push(<pre key={blocks.length}><code>{code.join("\n")}</code></pre>);
+      const codeBlock = code as string[] | null;
+      if (codeBlock) {
+        blocks.push(<pre key={blocks.length}><code>{codeBlock.join("\n")}</code></pre>);
         code = null;
       } else {
         code = [];
       }
-      return;
+      continue;
     }
     if (code) {
       code.push(line);
-      return;
+      continue;
     }
     const heading = line.match(/^(#{1,6})\s+(.+)$/);
     if (heading) {
@@ -66,7 +117,7 @@ function renderMarkdown(source: string): ReactNode[] {
       flushList();
       const Heading = `h${heading[1].length}` as "h1";
       blocks.push(<Heading key={blocks.length}>{inlineMarkdown(heading[2])}</Heading>);
-      return;
+      continue;
     }
     const listItem = line.match(/^\s*([-*+]|\d+\.)\s+(.+)$/);
     if (listItem) {
@@ -77,16 +128,16 @@ function renderMarkdown(source: string): ReactNode[] {
         list = { ordered, items: [] };
       }
       list.items.push(listItem[2]);
-      return;
+      continue;
     }
     if (!line.trim()) {
       flushParagraph();
       flushList();
-      return;
+      continue;
     }
     flushList();
     paragraph.push(line.trim());
-  });
+  }
 
   flushParagraph();
   flushList();

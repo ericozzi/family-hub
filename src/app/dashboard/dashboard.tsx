@@ -945,7 +945,7 @@ export default function Dashboard({ role, previewMode = false, previewUserId }: 
               />
             </label>
             <button
-              className="button secondary"
+              className="button secondary daily-report-trigger"
               type="button"
               onClick={() => {
                 setReportStartDate(defaultDailyReportDateKey(date));
@@ -1139,6 +1139,7 @@ export default function Dashboard({ role, previewMode = false, previewUserId }: 
           role={role}
           endpoint="/api/task-notes"
           title="Task notes"
+          hideHeader
           className="task-notes-markdown card"
           emptyMessage="No task notes have been added yet."
         />

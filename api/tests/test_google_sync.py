@@ -28,3 +28,16 @@ def test_save_event_deletes_cancelled_event():
     count = _save_event(cursor, "source-id", {"id": "event-id", "status": "cancelled"})
     assert count == 1
     assert "DELETE FROM calendar_events" in cursor.calls[0][0]
+
+
+def test_save_event_deletes_working_location_event():
+    cursor = FakeCursor()
+    count = _save_event(cursor, "source-id", {
+        "id": "event-id",
+        "eventType": "workingLocation",
+        "summary": "Home",
+        "start": {"date": "2026-12-05"},
+        "end": {"date": "2026-12-06"},
+    })
+    assert count == 1
+    assert "DELETE FROM calendar_events" in cursor.calls[0][0]
