@@ -55,9 +55,11 @@ which avoids retry storms but can hide operational failures from the caller.
    updates CSS tokens immediately without a reload, while dashboard data is not
    cached by a server-side cache.
 
-Weather is independent of authentication and requires valid latitude and
-longitude. It calls Open-Meteo and Nominatim synchronously and returns HTTP 502
-when either external request fails.
+Weather is independent of authentication. The browser uses precise
+geolocation when available and falls back to a local timezone-based
+representative location when desktop location providers time out or report an
+unavailable position. The API calls Open-Meteo and Nominatim synchronously and
+returns HTTP 502 when either external request fails.
 
 ## 4. Create and materialize tasks
 

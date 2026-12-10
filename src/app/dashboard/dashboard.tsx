@@ -16,6 +16,19 @@ const DUE_BY_ORDER = ["anytime", "morning", "noon", "afternoon", "dinner", "bedt
 const DUE_BY_LABELS: Record<string, string> = {
   anytime: "Anytime", morning: "Morning", noon: "Noon", afternoon: "Afternoon", dinner: "Dinner", bedtime: "Bedtime"
 };
+const WEATHER_TIMEZONE_FALLBACKS: Record<string, { label: string; latitude: number; longitude: number }> = {
+  "America/Chicago": { label: "Central Time", latitude: 41.8781, longitude: -87.6298 },
+  "America/Denver": { label: "Mountain Time", latitude: 39.7392, longitude: -104.9903 },
+  "America/Los_Angeles": { label: "Pacific Time", latitude: 34.0522, longitude: -118.2437 },
+  "America/New_York": { label: "Eastern Time", latitude: 40.7128, longitude: -74.006 },
+  "America/Phoenix": { label: "Arizona Time", latitude: 33.4484, longitude: -112.074 },
+  "America/Anchorage": { label: "Alaska Time", latitude: 61.2181, longitude: -149.9003 },
+  "Pacific/Honolulu": { label: "Hawaii Time", latitude: 21.3069, longitude: -157.8583 },
+  "Europe/London": { label: "UK time", latitude: 51.5074, longitude: -0.1278 },
+  "Europe/Paris": { label: "Central European time", latitude: 48.8566, longitude: 2.3522 },
+  "Asia/Tokyo": { label: "Japan time", latitude: 35.6762, longitude: 139.6503 },
+  "Australia/Sydney": { label: "Eastern Australia time", latitude: -33.8688, longitude: 151.2093 }
+};
 const isDueByDate = (value: string) => /^\d{4}-\d{2}-\d{2}$/.test(value);
 const dueByLabel = (value: string | null) => value && isDueByDate(value)
   ? `Date: ${new Date(`${value}T00:00:00`).toLocaleDateString()}`
@@ -172,33 +185,62 @@ export default function Dashboard({ role, previewMode = false, previewUserId }: 
     }
   }
 
-  async function loadWeather(position: GeolocationPosition) {
+  async function loadWeather(latitude: number, longitude: number) {
     setWeatherStatus("Loading local weather...");
     const params = new URLSearchParams({
-      latitude: String(position.coords.latitude),
-      longitude: String(position.coords.longitude)
+      latitude: String(latitude),
+      longitude: String(longitude)
     });
-    const response = await fetch(`/api/weather?${params}`, { cache: "no-store" });
-    const result = await response.json();
-    if (!response.ok) {
-      setWeatherStatus(result.error ?? "Unable to load weather.");
+    try {
+      const response = await fetch(`/api/weather?${params}`, { cache: "no-store" });
+      const result = await response.json();
+      if (!response.ok) {
+        setWeatherStatus(result.error ?? "Unable to load weather.");
+        return;
+      }
+      setWeather(result);
+      setWeatherStatus("");
+    } catch {
+      setWeatherStatus("Unable to reach the weather service. Try again.");
+    }
+  }
+
+  function loadTimezoneFallback() {
+    const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const fallback = WEATHER_TIMEZONE_FALLBACKS[timezone];
+    if (!fallback) {
+      setWeatherStatus("Unable to determine your location. Try again.");
       return;
     }
-    setWeather(result);
-    setWeatherStatus("");
+    setWeatherStatus(`Using approximate weather for ${fallback.label}...`);
+    void loadWeather(fallback.latitude, fallback.longitude);
   }
 
   function refreshWeather() {
     if (!navigator.geolocation) {
-      setWeatherStatus("Location is not supported by this browser.");
+      loadTimezoneFallback();
       return;
     }
     setWeatherStatus("Finding your location...");
-    navigator.geolocation.getCurrentPosition(
-      (position) => void loadWeather(position),
-      () => setWeatherStatus("Allow location access to see local weather."),
-      { enableHighAccuracy: false, timeout: 10_000, maximumAge: 900_000 }
-    );
+    const requestLocation = (retrying: boolean) => {
+      navigator.geolocation.getCurrentPosition(
+        (position) => void loadWeather(position.coords.latitude, position.coords.longitude),
+        (error) => {
+          if (error.code === error.TIMEOUT && !retrying) {
+            setWeatherStatus("Still finding your location...");
+            requestLocation(true);
+            return;
+          }
+          if (error.code === error.PERMISSION_DENIED) {
+            setWeatherStatus("Allow location access for this site, then try again.");
+            return;
+          }
+          loadTimezoneFallback();
+        },
+        { enableHighAccuracy: retrying, timeout: retrying ? 30_000 : 15_000, maximumAge: 900_000 }
+      );
+    };
+    requestLocation(false);
   }
 
   function resetTaskForm() {
@@ -675,15 +717,15 @@ export default function Dashboard({ role, previewMode = false, previewUserId }: 
   }
 
   return (
-    <main className="app-shell">
+    <main id="page-top" className="app-shell">
       <nav className="primary-nav" aria-label="Primary navigation">
-        <a className="primary-nav-brand" href="#today" aria-label="Family Hub home">
+        <a className="primary-nav-brand" href="#page-top" aria-label="Family Hub home">
           <span className="material-symbols-rounded" aria-hidden="true">home</span>
           <span>Family Hub</span>
         </a>
-        <a href="#today" className="primary-nav-item active">
-          <span className="material-symbols-rounded" aria-hidden="true">today</span>
-          <span>Today</span>
+        <a href="#shared-notes" className="primary-nav-item">
+          <span className="material-symbols-rounded" aria-hidden="true">notes</span>
+          <span>Notes App</span>
         </a>
         <a href="#tasks" className="primary-nav-item">
           <span className="material-symbols-rounded" aria-hidden="true">checklist</span>
@@ -699,7 +741,7 @@ export default function Dashboard({ role, previewMode = false, previewUserId }: 
         </button>
       </nav>
       <header className="topbar">
-        <div><p className="eyebrow">Family Hub</p><h1>Today</h1></div>
+        <div><p className="eyebrow">Family Hub</p></div>
         <div className="actions">
           <button
             type="button"
@@ -707,7 +749,10 @@ export default function Dashboard({ role, previewMode = false, previewUserId }: 
             aria-expanded={showWeather}
             aria-controls="weather-dialog"
             aria-label={weather ? `Weather: ${Math.round(weather.current.temperature)} degrees, ${weather.current.description}` : "Show local weather"}
-            onClick={() => setShowWeather(true)}
+            onClick={() => {
+              setShowWeather(true);
+              if (!weather) refreshWeather();
+            }}
           >
             <span className="material-symbols-rounded" aria-hidden="true">partly_cloudy_day</span>
             <span>{weather ? `${Math.round(weather.current.temperature)}°` : "Weather"}</span>
@@ -723,17 +768,6 @@ export default function Dashboard({ role, previewMode = false, previewUserId }: 
               ))}
             </select>
           </label>
-          <button
-            type="button"
-            className="app-grid-trigger icon-button"
-            aria-expanded={showAppLauncher}
-            aria-controls="app-launcher-dialog"
-            aria-label="Open app launcher"
-            title="Open app launcher"
-            onClick={() => setShowAppLauncher(true)}
-          >
-            <span className="material-symbols-rounded" aria-hidden="true">apps</span>
-          </button>
           <form action="/api/auth/logout" method="post"><button className="secondary icon-button" aria-label="Sign out" title="Sign out"><span className="material-symbols-rounded" aria-hidden="true">logout</span></button></form>
         </div>
       </header>
@@ -895,7 +929,7 @@ export default function Dashboard({ role, previewMode = false, previewUserId }: 
         </div>
       </div>}
       {message && <p className="notice">{message}</p>}
-      <MarkdownMiniApp role={role} />
+      <MarkdownMiniApp id="shared-notes" role={role} />
       <section className="schedule-section schedule-controls" id="today">
           <div className="toolbar">
             <button className="secondary icon-button" aria-label="Go to today" title="Today" onClick={() => setDate(localDateKey(new Date()))}><span className="material-symbols-rounded" aria-hidden="true">today</span></button>

@@ -553,30 +553,20 @@ button:disabled { cursor: not-allowed; }
   background: transparent;
   color: var(--md-sys-color-on-surface-variant);
 }
-.app-grid-trigger {
-  margin-left: .25rem;
-  background: transparent;
-  color: var(--md-sys-color-on-surface);
-}
-.app-grid-trigger:hover, .app-grid-trigger[aria-expanded="true"] {
-  background: var(--md-sys-color-surface-container-high);
-  box-shadow: none;
-}
 .icon-button:hover:not(:disabled) { background: var(--md-sys-color-surface-container-high); box-shadow: none; }
 .secondary.icon-button { background: var(--md-sys-color-secondary-container); color: var(--md-sys-color-on-secondary-container); }
 .secondary.icon-button:hover:not(:disabled) { background: #cbd7ec; }
 .app-shell { max-width: 1200px; padding: 1.5rem 1.5rem 4rem; }
 .topbar {
   min-height: 64px;
-  margin-bottom: 1rem;
-  padding: .75rem 1rem;
-  border: 1px solid var(--theme-header-border, var(--md-sys-color-outline-variant));
-  border-radius: 16px;
-  background: var(--theme-header-background, var(--md-sys-color-surface));
+  margin-bottom: 1.5rem;
+  padding: 0;
+  border: 0;
+  background: transparent;
   color: var(--theme-header-text, var(--md-sys-color-on-surface));
 }
 .topbar .eyebrow { color: var(--theme-header-accent, var(--md-sys-color-primary)); }
-.topbar h1 { font-size: 2rem; font-weight: 500; letter-spacing: -.025em; }
+.topbar .actions { min-width: 0; }
 .theme-picker { display: block; margin: 0; }
 .theme-picker select {
   min-height: 40px;
@@ -849,7 +839,11 @@ input:focus, select:focus, textarea:focus { border-color: var(--md-sys-color-pri
     box-shadow: 0 6px 24px #00000026;
   }
   .primary-nav-brand {
-    display: none;
+    display: flex;
+    min-height: 3.5rem;
+    min-width: 4rem;
+    flex: 1 1 0;
+    margin: 0;
   }
   .primary-nav-item {
     min-height: 3.5rem;

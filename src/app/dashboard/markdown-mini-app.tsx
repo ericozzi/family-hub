@@ -99,6 +99,7 @@ type Props = {
   role: "admin" | "user";
   endpoint?: string;
   title?: string;
+  id?: string;
   className?: string;
   emptyMessage?: string;
   hideHeader?: boolean;
@@ -108,6 +109,7 @@ export default function MarkdownMiniApp({
   role,
   endpoint = "/api/markdown",
   title = "Shared notes",
+  id,
   className = "card markdown-card",
   emptyMessage = "No shared markdown has been added yet.",
   hideHeader = false
@@ -155,7 +157,7 @@ export default function MarkdownMiniApp({
     setEditing(true);
   }
 
-  return <section className={className}>
+  return <section id={id} className={className}>
     {!hideHeader && <div className="section-heading">
       <div><p className="eyebrow">{title}</p></div>
     </div>}
