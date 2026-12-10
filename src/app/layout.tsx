@@ -12,8 +12,10 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
       <head>
         <script dangerouslySetInnerHTML={{ __html: `
           try {
-            document.documentElement.dataset.theme =
-              localStorage.getItem("family-hub-theme") === "dark" ? "dark" : "light";
+            const storedTheme = localStorage.getItem("family-hub-theme");
+            const theme = storedTheme === "dark" ? "midnight" : storedTheme || "clean";
+            document.documentElement.dataset.familyTheme = theme;
+            document.documentElement.dataset.theme = theme === "midnight" ? "dark" : "light";
           } catch {}
         ` }} />
       </head>

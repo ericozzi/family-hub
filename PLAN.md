@@ -679,10 +679,12 @@ original roadmap:
   connected.
 - [x] Rename the product to Family Hub and remove the redundant dashboard
   Calendar title.
-- [x] Add Material 3 styling, Google Material Symbols iconography, persistent
-  light/dark themes, and dark-mode control fixes.
-- [x] Apply the saved light/dark theme consistently across all routes, including
-  login, preview, and task details.
+- [x] Add Material 3 styling, Google Material Symbols iconography, and a
+  persistent runtime theme registry with clean, midnight, seasonal, holiday,
+  and occasion themes.
+- [x] Apply the selected theme's colors, background treatment, header styling,
+  dividers, surfaces, and controls consistently across the dashboard; legacy
+  `dark` local-storage values migrate to the Midnight theme.
 - [x] Add responsive task-grid behavior with collapsible assignee groups,
   horizontal overflow handling, and grid-only task presentation.
 - [x] Remove obsolete dashboard labels and standardize the remaining mini-app

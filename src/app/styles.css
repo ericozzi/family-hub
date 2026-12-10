@@ -506,7 +506,11 @@ input { width: 100%; padding: .75rem; border: 1px solid #cbd5e1; border-radius: 
 }
 
 body {
-  background: var(--md-sys-color-surface);
+  background-color: var(--theme-page-background, var(--md-sys-color-surface));
+  background-image: var(--theme-background-image, none);
+  background-position: center;
+  background-size: cover;
+  background-attachment: scroll;
   color: var(--md-sys-color-on-surface);
   font-family: "Google Sans Text", "Segoe UI", system-ui, sans-serif;
   font-size: .9375rem;
@@ -562,8 +566,27 @@ button:disabled { cursor: not-allowed; }
 .secondary.icon-button { background: var(--md-sys-color-secondary-container); color: var(--md-sys-color-on-secondary-container); }
 .secondary.icon-button:hover:not(:disabled) { background: #cbd7ec; }
 .app-shell { max-width: 1200px; padding: 1.5rem 1.5rem 4rem; }
-.topbar { min-height: 64px; margin-bottom: 1rem; }
+.topbar {
+  min-height: 64px;
+  margin-bottom: 1rem;
+  padding: .75rem 1rem;
+  border: 1px solid var(--theme-header-border, var(--md-sys-color-outline-variant));
+  border-radius: 16px;
+  background: var(--theme-header-background, var(--md-sys-color-surface));
+  color: var(--theme-header-text, var(--md-sys-color-on-surface));
+}
+.topbar .eyebrow { color: var(--theme-header-accent, var(--md-sys-color-primary)); }
 .topbar h1 { font-size: 2rem; font-weight: 500; letter-spacing: -.025em; }
+.theme-picker { display: block; margin: 0; }
+.theme-picker select {
+  min-height: 40px;
+  max-width: 10rem;
+  padding: .45rem .8rem;
+  border: 1px solid var(--theme-header-border, var(--md-sys-color-outline));
+  border-radius: 20px;
+  background: var(--theme-header-background, var(--md-sys-color-surface));
+  color: var(--theme-header-text, var(--md-sys-color-on-surface));
+}
 .eyebrow {
   color: var(--md-sys-color-primary);
   font-size: .75rem;
@@ -726,9 +749,9 @@ input:focus, select:focus, textarea:focus { border-color: var(--md-sys-color-pri
   align-items: center;
   gap: .45rem;
   padding: .65rem .45rem;
-  border: 1px solid var(--md-sys-color-outline-variant);
+  border: 1px solid var(--theme-header-border, var(--md-sys-color-outline-variant));
   border-radius: 24px;
-  background: var(--md-sys-color-surface-container);
+  background: var(--theme-header-background, var(--md-sys-color-surface-container));
   box-shadow: 0 4px 16px #00000012;
 }
 

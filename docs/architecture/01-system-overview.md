@@ -35,8 +35,10 @@ cloudflared profile -> app:3000 (optional private/public tunnel)
 
 The browser entry points are `/login`, `/dashboard`, dashboard sub-pages, and
 the `/api/*` endpoints. [`src/app/layout.tsx`](../../src/app/layout.tsx)
-provides the root metadata, stylesheet, and client-side light/dark theme
-selection. [`src/app/dashboard/page.tsx`](../../src/app/dashboard/page.tsx)
+provides the root metadata, stylesheet, and client-side theme bootstrap.
+[`src/app/dashboard/themes.ts`](../../src/app/dashboard/themes.ts) defines the
+theme token registry, while `dashboard.tsx` applies the selected theme at
+runtime and persists it locally. [`src/app/dashboard/page.tsx`](../../src/app/dashboard/page.tsx)
 checks the session before rendering the dashboard.
 
 ## Main deployed services

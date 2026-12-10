@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import MarkdownMiniApp from "./markdown-mini-app";
 import SecretSantaMiniApp from "./secret-santa-mini-app";
 import { dateFromKey, defaultDailyReportDateKey, localDateKey, rangeFor, tomorrowDateKey } from "./date-utils";
+import { DEFAULT_THEME_ID, getTheme, THEMES, type ThemeDefinition } from "./themes";
 
 type UserRole = "admin" | "user";
 
@@ -125,8 +126,9 @@ export default function Dashboard({ role, previewMode = false, previewUserId }: 
   const [discoveredApps, setDiscoveredApps] = useState<DiscoveredApp[]>([]);
   const [showAdmin, setShowAdmin] = useState(false);
   const [showSecretSanta, setShowSecretSanta] = useState(false);
-  const [darkMode, setDarkMode] = useState<boolean | null>(null);
+  const [themeId, setThemeId] = useState(DEFAULT_THEME_ID);
   const taskRequestId = useRef(0);
+  const activeTheme: ThemeDefinition = getTheme(themeId);
 
   function appIcon(icon: string) {
     return /^https?:\/\//.test(icon)
@@ -392,16 +394,17 @@ export default function Dashboard({ role, previewMode = false, previewUserId }: 
   }, []);
 
   useEffect(() => {
-    const enabled = window.localStorage.getItem("family-hub-theme") === "dark";
-    setDarkMode(enabled);
-    document.documentElement.dataset.theme = enabled ? "dark" : "light";
+    const storedTheme = window.localStorage.getItem("family-hub-theme");
+    setThemeId(storedTheme === "dark" ? "midnight" : getTheme(storedTheme ?? DEFAULT_THEME_ID).id);
   }, []);
 
   useEffect(() => {
-    if (darkMode === null) return;
-    document.documentElement.dataset.theme = darkMode ? "dark" : "light";
-    window.localStorage.setItem("family-hub-theme", darkMode ? "dark" : "light");
-  }, [darkMode]);
+    const root = document.documentElement;
+    root.dataset.familyTheme = activeTheme.id;
+    root.dataset.theme = activeTheme.mode;
+    Object.entries(activeTheme.vars).forEach(([name, value]) => root.style.setProperty(name, value));
+    window.localStorage.setItem("family-hub-theme", activeTheme.id);
+  }, [activeTheme]);
 
   useEffect(() => {
     if (!showSecretSanta) return;
@@ -710,9 +713,16 @@ export default function Dashboard({ role, previewMode = false, previewUserId }: 
             <span>{weather ? `${Math.round(weather.current.temperature)}°` : "Weather"}</span>
             {weather && <small>{weather.current.description}</small>}
           </button>
-          <button type="button" className="secondary icon-button" aria-label={darkMode ? "Use light theme" : "Use dark theme"} title={darkMode ? "Use light theme" : "Use dark theme"} onClick={() => setDarkMode((current) => !current)} disabled={darkMode === null}>
-            <span className="material-symbols-rounded" aria-hidden="true">{darkMode ? "light_mode" : "dark_mode"}</span>
-          </button>
+          <label className="theme-picker">
+            <span className="sr-only">Choose visual theme</span>
+            <select aria-label="Choose visual theme" value={themeId} onChange={(event) => setThemeId(event.target.value)}>
+              {["General", "Seasonal", "Holiday", "Occasion"].map((category) => (
+                <optgroup label={category} key={category}>
+                  {THEMES.filter((theme) => theme.category === category).map((theme) => <option value={theme.id} key={theme.id}>{theme.label}</option>)}
+                </optgroup>
+              ))}
+            </select>
+          </label>
           <button
             type="button"
             className="app-grid-trigger icon-button"

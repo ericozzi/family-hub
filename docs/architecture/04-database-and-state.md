@@ -63,9 +63,10 @@ and history rows. Owner references use `ON DELETE SET NULL`.
 
 ## State and caching
 
-There is no Redis, application cache, queue, object store, or browser state
-store beyond the local theme preference in `localStorage`. Task instances are
-materialized lazily during reads, and Google sync state is held in
+There is no Redis, application cache, queue, or object store. The browser
+stores the selected visual theme in `localStorage`; the theme registry and CSS
+tokens are defined in `src/app/dashboard/themes.ts` and applied without a
+reload. Task instances are materialized lazily during reads, and Google sync state is held in
 `calendar_sources.sync_token` and watch fields.
 
 Daily PDF generation is stateless: report bytes are built synchronously from

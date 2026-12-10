@@ -51,7 +51,8 @@ which avoids retry storms but can hide operational failures from the caller.
    the client components.
 4. The selected date/range drives event and task queries. Calendar visibility
    changes use `PATCH /api/calendars`.
-5. The browser stores only the display theme locally; dashboard data is not
+5. The browser stores only the selected display theme locally; changing themes
+   updates CSS tokens immediately without a reload, while dashboard data is not
    cached by a server-side cache.
 
 Weather is independent of authentication and requires valid latitude and
