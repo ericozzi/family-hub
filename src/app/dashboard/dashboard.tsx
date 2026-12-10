@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import MarkdownMiniApp from "./markdown-mini-app";
 import SecretSantaMiniApp from "./secret-santa-mini-app";
+import { dateFromKey, defaultDailyReportDateKey, localDateKey, rangeFor, tomorrowDateKey } from "./date-utils";
 
 type UserRole = "admin" | "user";
 
@@ -80,22 +81,6 @@ type TaskHistory = {
   createdAt: string;
 };
 
-function localDateKey(date: Date): string {
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
-}
-
-function dateFromKey(value: string): Date {
-  const [year, month, day] = value.split("-").map(Number);
-  return new Date(year, month - 1, day, 12);
-}
-
-function rangeFor(dateKey: string): { from: string; to: string } {
-  const date = dateFromKey(dateKey);
-  const to = new Date(date);
-  to.setDate(to.getDate() + 1);
-  return { from: dateKey, to: localDateKey(to) };
-}
-
 export default function Dashboard({ role, previewMode = false, previewUserId }: {
   role: UserRole; previewMode?: boolean; previewUserId?: string;
 }) {
@@ -154,7 +139,10 @@ export default function Dashboard({ role, previewMode = false, previewUserId }: 
     () => dateFromKey(date).toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" }),
     [date]
   );
-
+  const formattedWeekday = useMemo(
+    () => dateFromKey(date).toLocaleDateString(undefined, { weekday: "long" }),
+    [date]
+  );
   async function loadEvents() {
     const response = await fetch(`/api/events?from=${range.from}&to=${range.to}`, { cache: "no-store" });
     if (response.ok) setEvents((await response.json()).events);
@@ -558,7 +546,13 @@ export default function Dashboard({ role, previewMode = false, previewUserId }: 
   function renderEvent(event: EventItem) {
     return <article className="event" key={event.id} style={{ borderLeftColor: event.color ?? "#2563eb" }}>
       <div className="event-time">{event.allDay ? "All day" : `${new Date(event.startsAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })} - ${new Date(event.endsAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`}</div>
-      <div><h3>{event.title}</h3><p className="muted">{event.calendarName}{event.location ? ` · ${event.location}` : ""}</p></div>
+      <div className="event-content">
+        <div className="event-title-row">
+          <h3 title={event.title}>{event.title}</h3>
+          <span className="event-calendar-chip" title={event.calendarName}>{event.calendarName}</span>
+        </div>
+        {event.location && <p className="muted">{event.location}</p>}
+      </div>
     </article>;
   }
 
@@ -666,11 +660,13 @@ export default function Dashboard({ role, previewMode = false, previewUserId }: 
         readOnly
       />}
       <div className="task-item-main">
-        <strong>{task.title}</strong>
+        <div className="task-title-row">
+          <strong title={task.title}>{task.title}</strong>
+          {task.dueBy && <span className="task-due-chip">{dueByLabel(task.dueBy)}</span>}
+        </div>
         {signupNames ? <p className="muted">{signupNames}</p> : !hasAssignedOwner && <p className="muted">No one signed up</p>}
-        <p className="muted">{task.assignees.length} of {task.requiredPeople} people{task.rewardCents !== null ? ` · $${(task.rewardCents / 100).toFixed(2)} reward` : ""}{task.dueBy ? ` · Due by ${dueByLabel(task.dueBy)}` : ""}</p>
+        {task.rewardCents !== null && <p className="muted">${(task.rewardCents / 100).toFixed(2)} reward</p>}
       </div>
-      <span className="task-due-chip">{dueByLabel(task.dueBy)}</span>
       <span className="material-symbols-rounded task-open-icon" aria-hidden="true">chevron_right</span>
     </article>;
   }
@@ -869,7 +865,7 @@ export default function Dashboard({ role, previewMode = false, previewUserId }: 
             </div>
             <div className="daily-report-quick-actions">
               <button type="button" className="secondary" onClick={() => { setReportStartDate(localDateKey(new Date())); setReportDayCount("1"); }}>Today</button>
-              <button type="button" className="secondary" onClick={() => { const tomorrow = dateFromKey(date); tomorrow.setDate(tomorrow.getDate() + 1); setReportStartDate(localDateKey(tomorrow)); setReportDayCount("1"); }}>Tomorrow</button>
+              <button type="button" className="secondary" onClick={() => { setReportStartDate(tomorrowDateKey()); setReportDayCount("1"); }}>Tomorrow</button>
               <button type="button" className="secondary" onClick={() => {
                 const tomorrow = dateFromKey(date);
                 tomorrow.setDate(tomorrow.getDate() + 1);
@@ -895,15 +891,20 @@ export default function Dashboard({ role, previewMode = false, previewUserId }: 
             <button className="secondary icon-button" aria-label="Go to today" title="Today" onClick={() => setDate(localDateKey(new Date()))}><span className="material-symbols-rounded" aria-hidden="true">today</span></button>
             <button className="secondary icon-button" aria-label="Previous period" title="Previous period" onClick={() => moveDate(-1)}><span className="material-symbols-rounded" aria-hidden="true">chevron_left</span></button>
             <button className="secondary icon-button" aria-label="Next period" title="Next period" onClick={() => moveDate(1)}><span className="material-symbols-rounded" aria-hidden="true">chevron_right</span></button>
-            <input aria-label="Select date" type="date" value={date} onChange={(event) => setDate(event.target.value)} />
-            <strong>{formattedDate}</strong>
+            <label className="date-picker-control">
+              <span className="date-picker-weekday">{formattedWeekday}</span>
+              <input
+                aria-label={`Select date, ${formattedDate}`}
+                type="date"
+                value={date}
+                onChange={(event) => setDate(event.target.value)}
+              />
+            </label>
             <button
               className="button secondary"
               type="button"
               onClick={() => {
-                const tomorrow = dateFromKey(date);
-                tomorrow.setDate(tomorrow.getDate() + 1);
-                setReportStartDate(localDateKey(tomorrow));
+                setReportStartDate(defaultDailyReportDateKey(date));
                 setReportDayCount("1");
                 setShowReportDialog(true);
               }}
@@ -1105,12 +1106,15 @@ export default function Dashboard({ role, previewMode = false, previewUserId }: 
                 className="task-owner-heading"
                 aria-expanded={!collapsedTaskGroups.has(group.id)}
                 aria-controls={`task-group-${group.id}`}
-                onClick={() => setCollapsedTaskGroups((current) => {
-                  const next = new Set(current);
-                  if (next.has(group.id)) next.delete(group.id);
-                  else next.add(group.id);
-                  return next;
-                })}
+                onClick={(event) => {
+                  if (event.detail > 0) event.currentTarget.blur();
+                  setCollapsedTaskGroups((current) => {
+                    const next = new Set(current);
+                    if (next.has(group.id)) next.delete(group.id);
+                    else next.add(group.id);
+                    return next;
+                  });
+                }}
               >
                 <span className={`task-owner-avatar${group.id === "unassigned" ? " unassigned" : ""}`} aria-hidden="true">
                   {group.id === "unassigned" ? "—" : group.label.split(/\s+/).map((part) => part[0]).join("").slice(0, 2).toUpperCase()}
